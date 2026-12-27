@@ -324,7 +324,7 @@ CREATE OR REPLACE FUNCTION public.generate_pairing_code(p_family_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
@@ -345,7 +345,7 @@ BEGIN
        AND purpose = 'caregiver_join'
        AND used_at IS NULL;
 
-    v_code := lpad(((abs(('x' || encode(gen_random_bytes(4), 'hex'))::bit(32)::int) % 1000000))::text, 6, '0');
+    v_code := lpad(((abs(('x' || encode(gen_random_bytes(4), 'hex'))::bit(32)::int::bigint) % 1000000))::text, 6, '0');
     v_qr := encode(gen_random_bytes(24), 'hex');
 
     INSERT INTO public.pairing_codes (family_id, code, qr_token, purpose, expires_at, created_by_user_id)
@@ -439,7 +439,7 @@ CREATE OR REPLACE FUNCTION public.create_patient_transfer_code(p_family_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
@@ -458,7 +458,7 @@ BEGIN
        SET used_at = now()
      WHERE family_id = p_family_id AND purpose = 'patient_transfer' AND used_at IS NULL;
 
-    v_code := lpad(((abs(('x' || encode(gen_random_bytes(4), 'hex'))::bit(32)::int) % 1000000))::text, 6, '0');
+    v_code := lpad(((abs(('x' || encode(gen_random_bytes(4), 'hex'))::bit(32)::int::bigint) % 1000000))::text, 6, '0');
     v_qr := encode(gen_random_bytes(24), 'hex');
 
     INSERT INTO public.pairing_codes (family_id, code, qr_token, purpose, expires_at, created_by_user_id)
