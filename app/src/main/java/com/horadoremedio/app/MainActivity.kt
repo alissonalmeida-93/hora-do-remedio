@@ -1,17 +1,172 @@
 package com.horadoremedio.app
 
+import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import com.horadoremedio.app.alarm.AlarmActivity
+import com.horadoremedio.app.domain.ActorRole
+import com.horadoremedio.app.domain.AppMode
+import com.horadoremedio.app.domain.ScheduleCalculator
+import com.horadoremedio.app.domain.ScheduleType
+import com.horadoremedio.app.ui.MainViewModel
+import com.horadoremedio.app.ui.caregiver.CaregiverScaffold
+import com.horadoremedio.app.ui.onboarding.OnboardingScreen
+import com.horadoremedio.app.ui.patient.PatientHomeScreen
+import com.horadoremedio.app.ui.theme.HoraDoRemedioTheme
+import java.time.Instant
+import java.time.ZoneId
 
 class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         setContent {
-            MaterialTheme {
-                Text(text = "Hora do Remédio")
+            HoraDoRemedioTheme {
+                val context = LocalContext.current
+                val state by viewModel.uiState.collectAsState()
+
+                if (!state.loaded) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                    return@HoraDoRemedioTheme
+                }
+
+                val isDemo = state.settings.appMode == AppMode.LOCAL_DEMO
+                val showOnboarding = !state.settings.onboardingCompleted ||
+                    state.settings.appMode == AppMode.UNSET ||
+                    state.showPairingInOnboarding
+
+                val actingAsPatient = state.settings.appMode == AppMode.PATIENT ||
+                    (isDemo && !state.settings.demoActiveRoleIsCaregiver)
+
+                // Auto-route directly to AlarmActivity whenever unacknowledged due alarms exist
+                LaunchedEffect(state.hasActiveDueAlarm, actingAsPatient, state.settings.isPaused) {
+                    if (actingAsPatient && state.hasActiveDueAlarm && !state.settings.isPaused && state.settings.onboardingCompleted) {
+                        context.startActivity(
+                            Intent(context, AlarmActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            }
+                        )
+                    }
+                }
+
+                val prnMeds = remember(state.medications) {
+                    state.medications.filter { it.isActive && it.scheduleType == ScheduleType.PRN }
+                }
+                val latestPrnByMed = remember(state.prnLogs) {
+                    state.prnLogs.groupBy { it.medicationId }.mapValues { (_, list) -> list.maxBy { it.takenAtUtcMs } }
+                }
+                val zoneId = remember(state.settings.timezone) {
+                    runCatching { ZoneId.of(state.settings.timezone) }.getOrDefault(ZoneId.systemDefault())
+                }
+                val todayPrnLogs = remember(state.prnLogs, state.nowEpochMs, zoneId) {
+                    val today = ScheduleCalculator.clinicalDayFor(Instant.ofEpochMilli(state.nowEpochMs).atZone(zoneId))
+                    state.prnLogs.filter {
+                        ScheduleCalculator.clinicalDayFor(Instant.ofEpochMilli(it.takenAtUtcMs).atZone(zoneId)) == today
+                    }
+                }
+
+                when {
+                    !state.settings.onboardingCompleted || state.settings.appMode == AppMode.UNSET || showOnboarding -> {
+                        OnboardingScreen(
+                            settings = state.settings,
+                            isBusy = state.isBusy,
+                            errorMessage = state.errorMessage,
+                            generatedPairing = state.generatedPairingCode,
+                            onStartDemo = viewModel::startLocalDemo,
+                            onSetupPatient = viewModel::setupPatientCloud,
+                            onReclaimPatient = viewModel::reclaimPatient,
+                            onJoinCaregiver = viewModel::joinCaregiver,
+                            onSaveCloudConfig = viewModel::saveCloudConfig,
+                            onPatientFinishToHome = viewModel::clearOnboardingPairingCode,
+                            onClearError = viewModel::clearError
+                        )
+                    }
+                    actingAsPatient -> {
+                        PatientHomeScreen(
+                            settings = state.settings,
+                            timeline = state.todayTimeline,
+                            prnMedications = prnMeds,
+                            latestPrnByMedId = latestPrnByMed,
+                            nowEpochMs = state.nowEpochMs,
+                            pairingCode = state.generatedPairingCode,
+                            onLogPrn = { med, note -> viewModel.logPrn(med, note, ActorRole.PATIENT) },
+                            onToggleTts = viewModel::toggleTts,
+                            onSetSnoozeMinutes = viewModel::setSnoozeMinutes,
+                            onActivatePause = viewModel::activateHospitalPause,
+                            onResumePause = viewModel::resumeHospitalPause,
+                            onGeneratePairingCode = viewModel::generatePairingCode,
+                            onTestAlarm5s = {
+                                viewModel.testAlarmIn5Seconds()
+                                Toast.makeText(context, "Alarme de teste agendado para daqui a 5 segundos!", Toast.LENGTH_LONG).show()
+                            },
+                            onSwitchDemoToCaregiver = { viewModel.switchDemoRole(true) },
+                            onSaveCloudConfig = viewModel::saveCloudConfig,
+                            onUnpair = viewModel::unpair
+                        )
+                    }
+                    else -> {
+                        CaregiverScaffold(
+                            settings = state.settings,
+                            members = state.members,
+                            medications = state.medications,
+                            doseLogs = state.doseLogs,
+                            todayTimeline = state.todayTimeline,
+                            todayPrnLogs = todayPrnLogs,
+                            pausePeriods = state.pausePeriods,
+                            nowEpochMs = state.nowEpochMs,
+                            pairingCode = state.generatedPairingCode,
+                            transferCode = state.transferCode,
+                            onManualMarkTaken = viewModel::manualMarkTaken,
+                            onManualSkip = viewModel::manualSkip,
+                            onManualUndo = viewModel::manualUndo,
+                            onSaveMedication = viewModel::saveMedication,
+                            onToggleMedicationActive = viewModel::toggleMedicationActive,
+                            onArchiveMedication = viewModel::archiveMedication,
+                            onImportInitialPreset = {
+                                viewModel.importInitialPreset()
+                                Toast.makeText(context, "14 medicamentos carregados!", Toast.LENGTH_SHORT).show()
+                            },
+                            onToggleTts = viewModel::toggleTts,
+                            onSetSnoozeMinutes = viewModel::setSnoozeMinutes,
+                            onSetDelayToleranceMinutes = viewModel::setDelayToleranceMinutes,
+                            onActivatePause = viewModel::activateHospitalPause,
+                            onResumePause = viewModel::resumeHospitalPause,
+                            onResetPatientPin = { pin ->
+                                viewModel.resetPatientPin(pin)
+                                Toast.makeText(context, "PIN atualizado!", Toast.LENGTH_SHORT).show()
+                            },
+                            onGeneratePairingCode = viewModel::generatePairingCode,
+                            onGenerateTransferCode = viewModel::generateTransferCode,
+                            onRevokeMember = viewModel::revokeMember,
+                            onRefreshSync = viewModel::refreshSync,
+                            onSaveCloudConfig = viewModel::saveCloudConfig,
+                            onTestAlarm5s = {
+                                viewModel.testAlarmIn5Seconds()
+                                Toast.makeText(context, "Alarme de teste agendado para daqui a 5 segundos!", Toast.LENGTH_LONG).show()
+                            },
+                            onSwitchDemoToPatient = { viewModel.switchDemoRole(false) },
+                            onUnpair = viewModel::unpair
+                        )
+                    }
+                }
             }
         }
     }
