@@ -21,6 +21,10 @@ class AlarmReceiver : BroadcastReceiver() {
             AlarmForegroundService.stopService(context)
             return
         }
+        if (action == AlarmConstants.ACTION_SILENCE_ALARM) {
+            AlarmForegroundService.silenceAlarm(context)
+            return
+        }
 
         val pendingResult = goAsync()
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager

@@ -38,6 +38,8 @@ class AlarmAudioTtsController(private val context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var isRunning = false
+    private var isSingleSpeak = false
+    private var onSingleSpeakFinished: (() -> Unit)? = null
     private var ttsEnabled = true
     private var speechText = ""
     private var savedAlarmVolume: Int? = null
@@ -55,6 +57,8 @@ class AlarmAudioTtsController(private val context: Context) {
     fun start(text: String, enableTts: Boolean) {
         stop()
         isRunning = true
+        isSingleSpeak = false
+        onSingleSpeakFinished = null
         speechText = text
         ttsEnabled = enableTts
         enforceSafeAlarmVolume()
@@ -64,6 +68,24 @@ class AlarmAudioTtsController(private val context: Context) {
             initTtsIfNeeded()
         }
         playChimePhase()
+    }
+
+    fun speakOnce(text: String, onFinished: () -> Unit = {}) {
+        stop()
+        if (text.isBlank()) {
+            onFinished()
+            return
+        }
+        isRunning = true
+        isSingleSpeak = true
+        speechText = text
+        ttsEnabled = true
+        onSingleSpeakFinished = onFinished
+        enforceSafeAlarmVolume()
+        initTtsIfNeeded()
+        handler.postDelayed({
+            if (isSingleSpeak) finishSingleSpeak()
+        }, 20_000L)
     }
 
     fun updateAnnouncement(text: String, enableTts: Boolean) {
@@ -88,6 +110,8 @@ class AlarmAudioTtsController(private val context: Context) {
 
     fun stop() {
         isRunning = false
+        isSingleSpeak = false
+        onSingleSpeakFinished = null
         handler.removeCallbacksAndMessages(null)
         runCatching {
             mediaPlayer?.stop()
@@ -104,6 +128,14 @@ class AlarmAudioTtsController(private val context: Context) {
         restoreAlarmVolume()
     }
 
+    private fun finishSingleSpeak() {
+        val cb = onSingleSpeakFinished
+        onSingleSpeakFinished = null
+        isSingleSpeak = false
+        stop()
+        cb?.invoke()
+    }
+
     private fun initTtsIfNeeded() {
         if (tts != null) return
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -117,22 +149,40 @@ class AlarmAudioTtsController(private val context: Context) {
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {}
                         override fun onDone(utteranceId: String?) {
-                            handler.postDelayed({
-                                if (isRunning) playChimePhase()
-                            }, 3_000L)
+                            if (isSingleSpeak) {
+                                handler.post { finishSingleSpeak() }
+                            } else {
+                                handler.postDelayed({
+                                    if (isRunning) playChimePhase()
+                                }, 3_000L)
+                            }
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
-                            handler.postDelayed({
-                                if (isRunning) playChimePhase()
-                            }, 3_000L)
+                            if (isSingleSpeak) {
+                                handler.post { finishSingleSpeak() }
+                            } else {
+                                handler.postDelayed({
+                                    if (isRunning) playChimePhase()
+                                }, 3_000L)
+                            }
                         }
                     })
                     ttsReady = true
+                    if (isRunning && isSingleSpeak) {
+                        handler.post {
+                            if (isRunning && isSingleSpeak) speakCurrentText()
+                        }
+                    }
                 } else {
                     ttsReady = false
+                    if (isSingleSpeak) {
+                        handler.post { finishSingleSpeak() }
+                    }
                 }
+            } else if (isSingleSpeak) {
+                handler.post { finishSingleSpeak() }
             }
         }
     }
@@ -154,13 +204,21 @@ class AlarmAudioTtsController(private val context: Context) {
 
     private fun speakCurrentText() {
         if (!isRunning || !ttsReady || speechText.isBlank()) {
-            playChimePhase()
+            if (isSingleSpeak) {
+                finishSingleSpeak()
+            } else {
+                playChimePhase()
+            }
             return
         }
         val utteranceId = UUID.randomUUID().toString()
         val started = tts?.speak(speechText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         if (started != TextToSpeech.SUCCESS) {
-            handler.postDelayed({ if (isRunning) playChimePhase() }, 2_000L)
+            if (isSingleSpeak) {
+                finishSingleSpeak()
+            } else {
+                handler.postDelayed({ if (isRunning) playChimePhase() }, 2_000L)
+            }
         }
     }
 

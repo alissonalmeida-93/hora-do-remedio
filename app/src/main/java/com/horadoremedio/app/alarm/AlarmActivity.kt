@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Snooze
@@ -134,6 +135,7 @@ class AlarmActivity : ComponentActivity() {
             }
 
             val groups by queueFlow.collectAsState(initial = emptyList())
+            val isRinging by AlarmRuntimeState.isRinging.collectAsState()
             var hasSeenItems by remember { mutableStateOf(false) }
             val submittedKeys = remember { mutableSetOf<String>() }
 
@@ -155,8 +157,12 @@ class AlarmActivity : ComponentActivity() {
             AlarmScreen(
                 groups = groups,
                 isTestAlarm = isTestAlarm,
+                isRinging = isRinging,
                 ttsEnabled = currentSettings.ttsEnabled,
                 snoozeMinutes = currentSettings.snoozeMinutes,
+                onSilenceAlarm = {
+                    AlarmForegroundService.silenceAlarm(applicationContext)
+                },
                 onRepeatSpeech = {
                     val repeatIntent = Intent(applicationContext, AlarmForegroundService::class.java).apply {
                         action = AlarmConstants.ACTION_REPEAT_SPEECH
@@ -207,8 +213,8 @@ class AlarmActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        // Prevent accidental muting with hardware Volume Down while alarm is active
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+        // Prevent accidental muting with hardware Volume Down while alarm is actively ringing
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && AlarmRuntimeState.isRinging.value) {
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -319,8 +325,10 @@ class AlarmActivity : ComponentActivity() {
 private fun AlarmScreen(
     groups: List<ActiveAlarmGroup>,
     isTestAlarm: Boolean,
+    isRinging: Boolean,
     ttsEnabled: Boolean,
     snoozeMinutes: Int,
+    onSilenceAlarm: () -> Unit,
     onRepeatSpeech: () -> Unit,
     onTake: (ActiveAlarmItem) -> Unit,
     onSnooze: (ActiveAlarmItem) -> Unit,
@@ -351,6 +359,57 @@ private fun AlarmScreen(
                 fontSize = 17.sp
             )
 
+            if (isRinging) {
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = onSilenceAlarm,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFF59E0B),
+                        contentColor = Color(0xFF111827)
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = null)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Desligar som do alarme", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Desliga o toque e a voz. Os remédios continuam na tela até você confirmar.",
+                    color = Color(0xFFFDE68A),
+                    fontSize = 14.sp
+                )
+            } else if (groups.isNotEmpty() || isTestAlarm) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    color = Color(0xFF134E4A),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = null,
+                            tint = Color(0xFF99F6E4),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Alarme silenciado — os avisos ficam na tela até você confirmar abaixo.",
+                            color = Color(0xFFCCFBF1),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
             if (ttsEnabled) {
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(
@@ -360,7 +419,11 @@ private fun AlarmScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Ouvir novamente", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (isRinging) "Ouvir novamente" else "Ouvir remédios novamente",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 

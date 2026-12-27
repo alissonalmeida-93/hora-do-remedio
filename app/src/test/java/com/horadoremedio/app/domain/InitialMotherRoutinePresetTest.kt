@@ -2,6 +2,7 @@ package com.horadoremedio.app.domain
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneId
@@ -14,6 +15,7 @@ class InitialMotherRoutinePresetTest {
         val meds = InitialMotherRoutinePreset.createMedications("fam-demo", start)
 
         assertEquals(14, meds.size)
+        assertTrue("Preset must not invent instructions not in the original list", meds.all { it.instructions.isEmpty() })
 
         val slots = ScheduleCalculator.slotsForClinicalDay(
             medications = meds,

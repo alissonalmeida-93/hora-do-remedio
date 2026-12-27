@@ -93,6 +93,10 @@ class AlarmScheduler(private val context: Context) {
         )
     }
 
+    fun cancelReRing() {
+        cancelAlarmIntent(AlarmConstants.ACTION_RERING, REQ_RERING)
+    }
+
     fun cancelAllAlarms() {
         cancelAlarmIntent(AlarmConstants.ACTION_RING, REQ_NEXT_ALARM)
         cancelAlarmIntent(AlarmConstants.ACTION_RERING, REQ_RERING)

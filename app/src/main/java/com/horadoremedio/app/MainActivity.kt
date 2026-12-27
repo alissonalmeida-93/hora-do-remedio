@@ -132,7 +132,15 @@ class MainActivity : ComponentActivity() {
                             onOpenInstallPermission = viewModel::openInstallPermissionSettings,
                             onInstallDownloaded = viewModel::retryLaunchInstall,
                             onDismissUpdateBanner = viewModel::dismissUpdateBanner,
-                            onUnpair = viewModel::unpair
+                            onUnpair = viewModel::unpair,
+                            onOpenPendingAlarm = {
+                                context.startActivity(
+                                    Intent(context, com.horadoremedio.app.alarm.AlarmActivity::class.java).apply {
+                                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                        putExtra(com.horadoremedio.app.alarm.AlarmConstants.EXTRA_IS_TEST, false)
+                                    }
+                                )
+                            }
                         )
                     }
                     else -> {

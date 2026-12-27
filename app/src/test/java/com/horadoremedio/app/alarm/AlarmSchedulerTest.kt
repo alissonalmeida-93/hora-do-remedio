@@ -115,4 +115,24 @@ class AlarmSchedulerTest {
         assertEquals(1, alarms.size)
         assertEquals(nextDose, alarms.first().triggerAtMs)
     }
+
+    @Test
+    fun cancelReRing_cancelsOnlyReRingAndPreservesNextDoseAlarm() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val shadow = Shadows.shadowOf(alarmManager)
+        val scheduler = AlarmScheduler(context)
+
+        val now = System.currentTimeMillis()
+        val nextDose = now + 300_000L
+        scheduler.scheduleNextAlarm(nextDose, isPaused = false)
+        scheduler.scheduleReRing(cycleNumber = 1, nowEpochMs = now)
+        assertEquals(2, shadow.scheduledAlarms.size)
+
+        scheduler.cancelReRing()
+
+        val remaining = shadow.scheduledAlarms
+        assertEquals(1, remaining.size)
+        assertEquals(nextDose, remaining.first().triggerAtMs)
+    }
 }

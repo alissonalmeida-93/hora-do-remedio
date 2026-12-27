@@ -114,7 +114,8 @@ fun PatientHomeScreen(
     onOpenInstallPermission: () -> Unit,
     onInstallDownloaded: () -> Unit,
     onDismissUpdateBanner: () -> Unit,
-    onUnpair: () -> Unit
+    onUnpair: () -> Unit,
+    onOpenPendingAlarm: () -> Unit = {}
 ) {
     val isDemo = settings.appMode == AppMode.LOCAL_DEMO
     val isPaused = settings.isEffectivelyPaused(nowEpochMs)
@@ -125,6 +126,20 @@ fun PatientHomeScreen(
     var showPrnDialog by remember { mutableStateOf(false) }
     var showPauseDialog by remember { mutableStateOf(false) }
     var showCloudDialog by remember { mutableStateOf(false) }
+
+    val dueNowItems = remember(timeline, isPaused, nowEpochMs) {
+        if (isPaused) emptyList()
+        else timeline.filter { item ->
+            item.slot.scheduledAtUtcMs <= nowEpochMs && (
+                item.displayStatus == TimelineSlotDisplayStatus.PENDING ||
+                    item.displayStatus == TimelineSlotDisplayStatus.DELAYED ||
+                    (
+                        item.displayStatus == TimelineSlotDisplayStatus.SNOOZED &&
+                            (item.log?.snoozedUntilUtcMs == null || item.log.snoozedUntilUtcMs <= nowEpochMs)
+                        )
+                )
+        }
+    }
 
     val nextPending = remember(timeline, isPaused) {
         if (isPaused) null
@@ -275,6 +290,46 @@ fun PatientHomeScreen(
                     }
                 }
             } else {
+                if (dueNowItems.isNotEmpty()) {
+                    item(key = "due-now-banner") {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = AppColors.CrimsonSoft),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(18.dp)) {
+                                Text(
+                                    text = "${dueNowItems.size} remédio${if (dueNowItems.size == 1) "" else "s"} aguardando confirmação",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = AppColors.CrimsonAlert
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = dueNowItems.joinToString(", ") {
+                                        "${it.slot.medication.name} (${ScheduleCalculator.formatLocalTime(it.slot.scheduledLocalTime)})"
+                                    },
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppColors.Ink
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Button(
+                                    onClick = onOpenPendingAlarm,
+                                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.EmeraldTaken),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth().height(54.dp)
+                                ) {
+                                    Text(
+                                        text = "Abrir e confirmar remédios",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     NextMedicationHeroCard(next = nextPending, nowEpochMs = nowEpochMs)
                 }

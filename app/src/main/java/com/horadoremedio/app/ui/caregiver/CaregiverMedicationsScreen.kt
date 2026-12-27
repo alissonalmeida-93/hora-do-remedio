@@ -413,7 +413,7 @@ private fun MedicationEditorDialog(
                 OutlinedTextField(
                     value = instructions,
                     onValueChange = { instructions = it },
-                    label = { Text("Instrução curta (opcional)") },
+                    label = { Text("Observação / instrução (opcional)") },
                     supportingText = { Text("Ex.: Em jejum, Com água, Após o almoço") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
