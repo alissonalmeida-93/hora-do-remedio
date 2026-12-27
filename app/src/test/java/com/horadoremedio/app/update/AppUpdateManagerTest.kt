@@ -49,8 +49,8 @@ class AppUpdateManagerTest {
     fun tearDown() {
         httpClient.dispatcher.cancelAll()
         httpClient.connectionPool.evictAll()
-        httpClient.dispatcher.executorService.shutdown()
-        server.shutdown()
+        httpClient.dispatcher.executorService.shutdownNow()
+        runCatching { server.shutdown() }
     }
 
     private fun sha256Hex(bytes: ByteArray): String =

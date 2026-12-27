@@ -70,9 +70,9 @@ class MedicationRepositorySyncTest {
     fun tearDown() {
         httpClient.dispatcher.cancelAll()
         httpClient.connectionPool.evictAll()
-        httpClient.dispatcher.executorService.shutdown()
+        httpClient.dispatcher.executorService.shutdownNow()
         DatabaseProvider.closeAll()
-        server.shutdown()
+        runCatching { server.shutdown() }
     }
 
     @Test
