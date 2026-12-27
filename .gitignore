@@ -1,0 +1,28 @@
+# Gradle / Android
+.gradle/
+build/
+**/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+.idea/
+*.iml
+.cxx/
+captures/
+.externalNativeBuild/
+
+# Local secrets & machine config
+local.properties
+app/google-services.json
+*.jks
+*.keystore
+.env
+supabase/.env
+
+# Superpowers scratch
+.superpowers/
+
+# OS
+.DS_Store
+Thumbs.db
