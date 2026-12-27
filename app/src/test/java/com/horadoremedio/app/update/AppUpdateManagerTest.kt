@@ -24,7 +24,7 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = android.app.Application::class)
 class AppUpdateManagerTest {
 
     private lateinit var server: MockWebServer

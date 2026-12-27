@@ -33,7 +33,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = android.app.Application::class)
 class MedicationRepositorySyncTest {
 
     private lateinit var server: MockWebServer
@@ -88,6 +88,7 @@ class MedicationRepositorySyncTest {
                 supabaseAnonKeyOverride = "anon"
             )
         }
+        DatabaseProvider.getDatabase(ctx, isDemo = true).medicationDao().clearAll()
         val repo = MedicationRepository(
             context = ctx,
             settingsStore = settings,
@@ -126,8 +127,9 @@ class MedicationRepositorySyncTest {
         db.pausePeriodDao().clearAll()
         db.pendingSyncOpDao().clearAll()
 
-        val day = LocalDate.of(2026, 12, 26)
         val zone = ZoneId.of("America/Sao_Paulo")
+        val day = com.horadoremedio.app.domain.ScheduleCalculator.clinicalDayFor(ZonedDateTime.now(zone))
+        val dayIso = day.toString()
         val t0600 = ZonedDateTime.of(day, LocalTime.of(6, 0), zone).toInstant().toEpochMilli()
         val t1200 = ZonedDateTime.of(day, LocalTime.of(12, 0), zone).toInstant().toEpochMilli()
 
@@ -184,8 +186,8 @@ class MedicationRepositorySyncTest {
                     path.contains("/rest/v1/medications") -> MockResponse().setResponseCode(200).setBody("[]")
                     path.contains("/rest/v1/dose_logs") -> MockResponse().setResponseCode(200).setBody(
                         """[
-                          {"id":"srv-0600","family_id":"fam-1","medication_id":"med-1","medication_name_snapshot":"Dipirona","dosage_snapshot":"1 comprimido","scheduled_local_date":"2026-12-26","scheduled_local_time":"06:00:00","scheduled_at_utc":"$t0600Iso","status":"PENDING","actor_role":"SYSTEM","snooze_count":0,"updated_at":"$newerIso"},
-                          {"id":"srv-1200","family_id":"fam-1","medication_id":"med-1","medication_name_snapshot":"Dipirona","dosage_snapshot":"1 comprimido","scheduled_local_date":"2026-12-26","scheduled_local_time":"12:00:00","scheduled_at_utc":"$t1200Iso","status":"TAKEN","taken_at_utc":"$newerIso","actor_role":"CAREGIVER","snooze_count":0,"updated_at":"$newerIso"}
+                          {"id":"srv-0600","family_id":"fam-1","medication_id":"med-1","medication_name_snapshot":"Dipirona","dosage_snapshot":"1 comprimido","scheduled_local_date":"$dayIso","scheduled_local_time":"06:00:00","scheduled_at_utc":"$t0600Iso","status":"PENDING","actor_role":"SYSTEM","snooze_count":0,"updated_at":"$newerIso"},
+                          {"id":"srv-1200","family_id":"fam-1","medication_id":"med-1","medication_name_snapshot":"Dipirona","dosage_snapshot":"1 comprimido","scheduled_local_date":"$dayIso","scheduled_local_time":"12:00:00","scheduled_at_utc":"$t1200Iso","status":"TAKEN","taken_at_utc":"$newerIso","actor_role":"CAREGIVER","snooze_count":0,"updated_at":"$newerIso"}
                         ]"""
                     )
                     path.contains("/rest/v1/prn_logs") -> MockResponse().setResponseCode(200).setBody("[]")
@@ -199,8 +201,8 @@ class MedicationRepositorySyncTest {
 
         repo.syncNow()
 
-        val log0600 = db.doseLogDao().findByNaturalKey("med-1", "2026-12-26", "06:00")
-        val log1200 = db.doseLogDao().findByNaturalKey("med-1", "2026-12-26", "12:00")
+        val log0600 = db.doseLogDao().findByNaturalKey("med-1", dayIso, "06:00")
+        val log1200 = db.doseLogDao().findByNaturalKey("med-1", dayIso, "12:00")
 
         assertEquals("TAKEN", log0600?.status)
         assertEquals("TAKEN", log1200?.status)
@@ -302,8 +304,9 @@ class MedicationRepositorySyncTest {
         db.pausePeriodDao().clearAll()
         db.pendingSyncOpDao().clearAll()
 
-        val day = LocalDate.of(2026, 12, 26)
         val zone = ZoneId.of("America/Sao_Paulo")
+        val day = com.horadoremedio.app.domain.ScheduleCalculator.clinicalDayFor(ZonedDateTime.now(zone))
+        val dayIso = day.toString()
         val t0600 = ZonedDateTime.of(day, LocalTime.of(6, 0), zone).toInstant().toEpochMilli()
         val snoozedAt = t0600 + 2 * 60_000L
         val caregiverTakenAt = t0600 + 10 * 60_000L
@@ -350,7 +353,7 @@ class MedicationRepositorySyncTest {
                         """[{"id":"fam-1","name":"Família","patient_name":"Mamãe","timezone":"America/Sao_Paulo","default_delay_minutes":15,"snooze_minutes":5,"tts_enabled":true,"is_paused":false,"config_version":1}]"""
                     )
                     path.contains("/rest/v1/dose_logs") -> MockResponse().setResponseCode(200).setBody(
-                        """[{"id":"srv-0600","family_id":"fam-1","medication_id":"med-1","medication_name_snapshot":"Dipirona","dosage_snapshot":"1 comprimido","scheduled_local_date":"2026-12-26","scheduled_local_time":"06:00:00","scheduled_at_utc":"${Instant.ofEpochMilli(t0600)}","status":"TAKEN","taken_at_utc":"${Instant.ofEpochMilli(caregiverTakenAt)}","actor_role":"CAREGIVER","snooze_count":0,"updated_at":"${Instant.ofEpochMilli(caregiverTakenAt)}"}]"""
+                        """[{"id":"srv-0600","family_id":"fam-1","medication_id":"med-1","medication_name_snapshot":"Dipirona","dosage_snapshot":"1 comprimido","scheduled_local_date":"$dayIso","scheduled_local_time":"06:00:00","scheduled_at_utc":"${Instant.ofEpochMilli(t0600)}","status":"TAKEN","taken_at_utc":"${Instant.ofEpochMilli(caregiverTakenAt)}","actor_role":"CAREGIVER","snooze_count":0,"updated_at":"${Instant.ofEpochMilli(caregiverTakenAt)}"}]"""
                     )
                     path.contains("/rest/v1/rpc/heartbeat") -> MockResponse().setResponseCode(200).setBody("{}")
                     else -> MockResponse().setResponseCode(200).setBody("[]")
@@ -369,7 +372,7 @@ class MedicationRepositorySyncTest {
         repo.syncNow()
 
         assertEquals("Stale SNOOZED op must NOT be pushed over newer remote Caregiver TAKEN", 0, pushedDosePosts)
-        assertEquals("TAKEN", db.doseLogDao().findByNaturalKey("med-1", "2026-12-26", "06:00")?.status)
+        assertEquals("TAKEN", db.doseLogDao().findByNaturalKey("med-1", dayIso, "06:00")?.status)
         assertEquals(0, db.pendingSyncOpDao().getAllOrdered().size)
     }
 
