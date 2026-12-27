@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
                             onLogPrn = { med, note -> viewModel.logPrn(med, note, ActorRole.PATIENT) },
                             onToggleTts = viewModel::toggleTts,
                             onSetSnoozeMinutes = viewModel::setSnoozeMinutes,
+                            onUpdatePatientName = viewModel::updatePatientName,
                             onActivatePause = viewModel::activateHospitalPause,
                             onResumePause = viewModel::resumeHospitalPause,
                             onGeneratePairingCode = viewModel::generatePairingCode,
@@ -132,6 +133,7 @@ class MainActivity : ComponentActivity() {
                         CaregiverScaffold(
                             settings = state.settings,
                             members = state.members,
+                            currentUserId = state.currentUserId,
                             medications = state.medications,
                             allMedications = state.allMedications,
                             doseLogs = state.doseLogs,
@@ -154,6 +156,10 @@ class MainActivity : ComponentActivity() {
                                 Toast.makeText(context, "14 medicamentos carregados!", Toast.LENGTH_SHORT).show()
                             },
                             onToggleTts = viewModel::toggleTts,
+                            onToggleCaregiverAlertsMuted = viewModel::toggleCaregiverAlertsMuted,
+                            onUpdatePatientName = viewModel::updatePatientName,
+                            onUpdateMyCaregiverName = viewModel::updateMyCaregiverName,
+                            onRenameMember = viewModel::renameFamilyMember,
                             onSetSnoozeMinutes = viewModel::setSnoozeMinutes,
                             onSetDelayToleranceMinutes = viewModel::setDelayToleranceMinutes,
                             onActivatePause = viewModel::activateHospitalPause,

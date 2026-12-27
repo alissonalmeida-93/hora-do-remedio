@@ -155,7 +155,7 @@ fun OnboardingScreen(
                     ModeChoiceCard(
                         icon = Icons.Default.FamilyRestroom,
                         title = "Celular do Cuidador",
-                        subtitle = "Acompanhe as doses em tempo real, receba alertas de atraso/pulo e edite horários à distância.",
+                        subtitle = "Vários cuidadores podem acompanhar 1 paciente. Receba alertas de atraso/pulo (ou silencie só no seu aparelho) e edite horários e fotos.",
                         accent = AppColors.HospitalSlate,
                         onClick = { step = OnboardingStep.CAREGIVER_JOIN }
                     )

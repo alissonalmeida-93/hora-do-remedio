@@ -16,9 +16,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -47,6 +50,7 @@ import com.horadoremedio.app.domain.ActorRole
 import com.horadoremedio.app.domain.AppMode
 import com.horadoremedio.app.domain.FamilyMember
 import com.horadoremedio.app.ui.components.CloudConfigDialog
+import com.horadoremedio.app.ui.components.EditNameDialog
 import com.horadoremedio.app.ui.components.HospitalPauseDialog
 import com.horadoremedio.app.ui.components.PermissionChecklistCard
 import com.horadoremedio.app.ui.components.PinDialog
@@ -58,9 +62,14 @@ import com.horadoremedio.app.ui.theme.AppColors
 fun CaregiverSettingsScreen(
     settings: StoredSettings,
     members: List<FamilyMember>,
+    currentUserId: String?,
     pairingCode: PairingCodeResponse?,
     transferCode: PairingCodeResponse?,
     onToggleTts: (Boolean) -> Unit,
+    onToggleCaregiverAlertsMuted: (Boolean) -> Unit,
+    onUpdatePatientName: (String) -> Unit,
+    onUpdateMyCaregiverName: (String) -> Unit,
+    onRenameMember: (FamilyMember, String) -> Unit,
     onSetSnoozeMinutes: (Int) -> Unit,
     onSetDelayToleranceMinutes: (Int) -> Unit,
     onActivatePause: (String, Long?) -> Unit,
@@ -78,6 +87,10 @@ fun CaregiverSettingsScreen(
     var showPauseDialog by remember { mutableStateOf(false) }
     var showPinReset by remember { mutableStateOf(false) }
     var showCloudDialog by remember { mutableStateOf(false) }
+    var showEditPatientName by remember { mutableStateOf(false) }
+    var showEditMyName by remember { mutableStateOf(false) }
+    var memberToRename by remember { mutableStateOf<FamilyMember?>(null) }
+    var memberToRevoke by remember { mutableStateOf<FamilyMember?>(null) }
 
     Column(
         modifier = Modifier
@@ -106,6 +119,35 @@ fun CaregiverSettingsScreen(
                             Text("Alarme 5s")
                         }
                     }
+                }
+            }
+        }
+
+        // Per-caregiver notifications mute
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.NotificationsOff, contentDescription = null, tint = AppColors.TealPrimary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Notificações neste celular", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Silenciar alertas neste celular", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Desativa notificações push só neste aparelho; você continua vendo tudo ao abrir o app. Não afeta outros cuidadores.",
+                            fontSize = 13.sp,
+                            color = AppColors.MutedInk
+                        )
+                    }
+                    Switch(
+                        checked = settings.caregiverAlertsMuted,
+                        onCheckedChange = onToggleCaregiverAlertsMuted
+                    )
                 }
             }
         }
@@ -179,10 +221,44 @@ fun CaregiverSettingsScreen(
             }
         }
 
-        // Security & Pairing
+        // Family, Names, Multi-caregiver & Security
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Família e Segurança", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text("Família, Nomes e Cuidadores", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(
+                    "Vários cuidadores podem monitorar o mesmo paciente ao mesmo tempo, cada um escolhendo se recebe notificações.",
+                    fontSize = 13.sp,
+                    color = AppColors.MutedInk
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Nome do paciente", fontSize = 12.sp, color = AppColors.MutedInk)
+                        Text(settings.patientName, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    }
+                    IconButton(onClick = { showEditPatientName = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Editar nome do paciente", tint = AppColors.TealPrimary)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Seu nome (este aparelho)", fontSize = 12.sp, color = AppColors.MutedInk)
+                        Text(settings.displayName.ifBlank { "Cuidador" }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    }
+                    IconButton(onClick = { showEditMyName = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Editar seu nome", tint = AppColors.TealPrimary)
+                    }
+                }
+
                 OutlinedButton(onClick = { showPinReset = true }, modifier = Modifier.fillMaxWidth()) {
                     Text("Redefinir PIN do celular do paciente")
                 }
@@ -199,20 +275,32 @@ fun CaregiverSettingsScreen(
                     transferCode?.let {
                         QrCodeCard(code = it.code, qrPayload = it.qrToken.ifBlank { it.code }, expiresLabel = "Transferência (15 min)")
                     }
-                    if (members.isNotEmpty()) {
-                        Text("Dispositivos conectados:", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        members.forEach { m ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(m.displayName, fontWeight = FontWeight.Medium)
-                                    Text(m.role.labelPt, fontSize = 12.sp, color = AppColors.MutedInk)
+                }
+                if (members.isNotEmpty()) {
+                    Text("Dispositivos conectados:", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    members.forEach { m ->
+                        val isSelf = (isDemo && m.id == "demo-caregiver-1") ||
+                            (!currentUserId.isNullOrBlank() && m.userId == currentUserId)
+                        val roleSubtitle = buildString {
+                            append(m.role.labelPt)
+                            if (isSelf) append(" (este aparelho)")
+                            if (m.role == ActorRole.CAREGIVER && m.alertsMuted) append(" • Alertas silenciados")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(m.displayName, fontWeight = FontWeight.Medium)
+                                Text(roleSubtitle, fontSize = 12.sp, color = AppColors.MutedInk)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { memberToRename = m }) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Renomear ${m.displayName}", tint = AppColors.TealPrimary)
                                 }
-                                if (m.role == ActorRole.CAREGIVER) {
-                                    IconButton(onClick = { onRevokeMember(m.id) }) {
+                                if (!isDemo && m.role == ActorRole.CAREGIVER && !isSelf) {
+                                    IconButton(onClick = { memberToRevoke = m }) {
                                         Icon(Icons.Default.PersonRemove, contentDescription = "Revogar", tint = AppColors.CrimsonAlert)
                                     }
                                 }
@@ -264,6 +352,63 @@ fun CaregiverSettingsScreen(
                 showCloudDialog = false
             },
             onDismiss = { showCloudDialog = false }
+        )
+    }
+    if (showEditPatientName) {
+        EditNameDialog(
+            title = "Editar nome do paciente",
+            label = "Nome do paciente",
+            initialValue = settings.patientName,
+            onConfirm = { newName ->
+                onUpdatePatientName(newName)
+                showEditPatientName = false
+            },
+            onDismiss = { showEditPatientName = false }
+        )
+    }
+    if (showEditMyName) {
+        EditNameDialog(
+            title = "Editar seu nome",
+            label = "Seu nome (cuidador)",
+            initialValue = settings.displayName.ifBlank { "Cuidador" },
+            onConfirm = { newName ->
+                onUpdateMyCaregiverName(newName)
+                showEditMyName = false
+            },
+            onDismiss = { showEditMyName = false }
+        )
+    }
+    memberToRename?.let { target ->
+        EditNameDialog(
+            title = if (target.role == ActorRole.PATIENT) "Renomear paciente" else "Renomear cuidador",
+            label = "Nome",
+            initialValue = target.displayName,
+            onConfirm = { newName ->
+                onRenameMember(target, newName)
+                memberToRename = null
+            },
+            onDismiss = { memberToRename = null }
+        )
+    }
+    memberToRevoke?.let { target ->
+        AlertDialog(
+            onDismissRequest = { memberToRevoke = null },
+            title = { Text("Revogar acesso de ${target.displayName}?", fontWeight = FontWeight.Bold) },
+            text = { Text("Este cuidador deixará de acompanhar a rotina até ser convidado novamente com um novo código.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRevokeMember(target.id)
+                        memberToRevoke = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.CrimsonAlert)
+                ) {
+                    Text("Revogar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { memberToRevoke = null }) { Text("Cancelar") }
+            }
         )
     }
 }

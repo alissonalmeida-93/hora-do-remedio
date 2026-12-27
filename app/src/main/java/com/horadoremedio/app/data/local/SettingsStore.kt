@@ -43,7 +43,8 @@ data class StoredSettings(
     val lastSyncedConfigVersion: Long = 0L,
     val supabaseUrlOverride: String = "",
     val supabaseAnonKeyOverride: String = "",
-    val lastAlarmRingCycle: Int = 0
+    val lastAlarmRingCycle: Int = 0,
+    val caregiverAlertsMuted: Boolean = false
 ) {
     val effectiveSupabaseUrl: String
         get() = supabaseUrlOverride.ifBlank { BuildConfig.SUPABASE_URL }.trimEnd('/')
@@ -76,6 +77,10 @@ data class StoredSettings(
 
 class SettingsStore(private val context: Context) {
 
+    private val syncFlagsPrefs: SharedPreferences by lazy {
+        context.applicationContext.getSharedPreferences("hora_do_remedio_sync_flags", Context.MODE_PRIVATE)
+    }
+
     private object Keys {
         val APP_MODE = stringPreferencesKey("app_mode")
         val DEMO_CAREGIVER = booleanPreferencesKey("demo_active_caregiver")
@@ -98,7 +103,11 @@ class SettingsStore(private val context: Context) {
         val SUPABASE_URL_OVERRIDE = stringPreferencesKey("supabase_url_override")
         val SUPABASE_KEY_OVERRIDE = stringPreferencesKey("supabase_key_override")
         val RING_CYCLE = intPreferencesKey("last_alarm_ring_cycle")
+        val CAREGIVER_ALERTS_MUTED = booleanPreferencesKey("caregiver_alerts_muted")
     }
+
+    fun isCaregiverAlertsMutedSync(): Boolean =
+        syncFlagsPrefs.getBoolean("caregiver_alerts_muted", false)
 
     val settingsFlow: Flow<StoredSettings> = context.appDataStore.data.map { p ->
         StoredSettings(
@@ -123,13 +132,15 @@ class SettingsStore(private val context: Context) {
             lastSyncedConfigVersion = p[Keys.LAST_SYNCED_VERSION] ?: 0L,
             supabaseUrlOverride = p[Keys.SUPABASE_URL_OVERRIDE] ?: "",
             supabaseAnonKeyOverride = p[Keys.SUPABASE_KEY_OVERRIDE] ?: "",
-            lastAlarmRingCycle = p[Keys.RING_CYCLE] ?: 0
+            lastAlarmRingCycle = p[Keys.RING_CYCLE] ?: 0,
+            caregiverAlertsMuted = p[Keys.CAREGIVER_ALERTS_MUTED] ?: false
         )
     }
 
     suspend fun getSnapshot(): StoredSettings = settingsFlow.first()
 
     suspend fun update(block: (StoredSettings) -> StoredSettings) {
+        var writtenMuted = false
         context.appDataStore.edit { p ->
             val current = StoredSettings(
                 appMode = runCatching { AppMode.valueOf(p[Keys.APP_MODE] ?: AppMode.UNSET.name) }
@@ -153,9 +164,11 @@ class SettingsStore(private val context: Context) {
                 lastSyncedConfigVersion = p[Keys.LAST_SYNCED_VERSION] ?: 0L,
                 supabaseUrlOverride = p[Keys.SUPABASE_URL_OVERRIDE] ?: "",
                 supabaseAnonKeyOverride = p[Keys.SUPABASE_KEY_OVERRIDE] ?: "",
-                lastAlarmRingCycle = p[Keys.RING_CYCLE] ?: 0
+                lastAlarmRingCycle = p[Keys.RING_CYCLE] ?: 0,
+                caregiverAlertsMuted = p[Keys.CAREGIVER_ALERTS_MUTED] ?: false
             )
             val next = block(current)
+            writtenMuted = next.caregiverAlertsMuted
             p[Keys.APP_MODE] = next.appMode.name
             p[Keys.DEMO_CAREGIVER] = next.demoActiveRoleIsCaregiver
             p[Keys.ONBOARDING_DONE] = next.onboardingCompleted
@@ -177,7 +190,9 @@ class SettingsStore(private val context: Context) {
             p[Keys.SUPABASE_URL_OVERRIDE] = next.supabaseUrlOverride
             p[Keys.SUPABASE_KEY_OVERRIDE] = next.supabaseAnonKeyOverride
             p[Keys.RING_CYCLE] = next.lastAlarmRingCycle
+            p[Keys.CAREGIVER_ALERTS_MUTED] = next.caregiverAlertsMuted
         }
+        syncFlagsPrefs.edit().putBoolean("caregiver_alerts_muted", writtenMuted).apply()
     }
 
     suspend fun clearPairing() {
@@ -192,7 +207,8 @@ class SettingsStore(private val context: Context) {
                 pausedUntilUtcMs = null,
                 configVersion = 1L,
                 lastSyncedConfigVersion = 0L,
-                lastAlarmRingCycle = 0
+                lastAlarmRingCycle = 0,
+                caregiverAlertsMuted = false
             )
         }
     }

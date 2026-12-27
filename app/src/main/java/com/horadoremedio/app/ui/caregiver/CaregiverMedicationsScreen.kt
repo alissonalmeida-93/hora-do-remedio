@@ -65,8 +65,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
 import com.horadoremedio.app.domain.Medication
 import com.horadoremedio.app.domain.ScheduleType
+import com.horadoremedio.app.ui.components.MedicationPhotoImage
 import com.horadoremedio.app.ui.theme.AppColors
 import java.io.File
 import java.time.LocalDate
@@ -78,7 +80,7 @@ fun CaregiverMedicationsScreen(
     familyId: String,
     timezone: String,
     medications: List<Medication>,
-    onSaveMedication: (Medication, Uri?) -> Unit,
+    onSaveMedication: (Medication, Uri?, Boolean) -> Unit,
     onToggleActive: (Medication, Boolean) -> Unit,
     onArchiveMedication: (String) -> Unit,
     onImportInitialPreset: () -> Unit
@@ -145,15 +147,12 @@ fun CaregiverMedicationsScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val photoFile = med.photoLocalPath?.let { File(it) }?.takeIf { it.exists() }
-                        if (photoFile != null) {
-                            Image(
-                                painter = rememberAsyncImagePainter(photoFile),
-                                contentDescription = med.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp))
-                            )
-                        } else {
+                        MedicationPhotoImage(
+                            localPath = med.photoLocalPath,
+                            photoUpdatedAtUtcMs = med.photoUpdatedAtUtcMs,
+                            contentDescription = med.name,
+                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp))
+                        ) {
                             Box(
                                 modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)).background(AppColors.TealSoft),
                                 contentAlignment = Alignment.Center
@@ -199,8 +198,8 @@ fun CaregiverMedicationsScreen(
             familyId = familyId,
             timezone = timezone,
             existing = editingMed,
-            onSave = { med, photoUri ->
-                onSaveMedication(med, photoUri)
+            onSave = { med, photoUri, removePhoto ->
+                onSaveMedication(med, photoUri, removePhoto)
                 showEditor = false
             },
             onDismiss = { showEditor = false }
@@ -234,7 +233,7 @@ private fun MedicationEditorDialog(
     familyId: String,
     timezone: String,
     existing: Medication?,
-    onSave: (Medication, Uri?) -> Unit,
+    onSave: (Medication, Uri?, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -253,14 +252,21 @@ private fun MedicationEditorDialog(
     var endDateText by remember { mutableStateOf(existing?.endDate?.toString() ?: "") }
     var toleranceText by remember { mutableStateOf(existing?.delayToleranceMinutes?.toString() ?: "") }
     var pickedPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var removePhoto by remember { mutableStateOf(false) }
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
     var cameraPermissionError by remember { mutableStateOf<String?>(null) }
 
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) pickedPhotoUri = uri
+        if (uri != null) {
+            pickedPhotoUri = uri
+            removePhoto = false
+        }
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok && tempCameraUri != null) pickedPhotoUri = tempCameraUri
+        if (ok && tempCameraUri != null) {
+            pickedPhotoUri = tempCameraUri
+            removePhoto = false
+        }
     }
     val launchCamera = remember(context) {
         {
@@ -315,6 +321,8 @@ private fun MedicationEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val hasPhoto = pickedPhotoUri != null || (!removePhoto && !existing?.photoLocalPath.isNullOrBlank())
+                Text("Foto do medicamento", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
@@ -328,7 +336,7 @@ private fun MedicationEditorDialog(
                     ) {
                         Icon(Icons.Default.PhotoCamera, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
-                        Text("Câmera")
+                        Text(if (hasPhoto) "Trocar (Câmera)" else "Câmera", fontSize = 13.sp)
                     }
                     OutlinedButton(
                         onClick = {
@@ -338,20 +346,48 @@ private fun MedicationEditorDialog(
                     ) {
                         Icon(Icons.Default.PhotoLibrary, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
-                        Text("Galeria")
+                        Text(if (hasPhoto) "Trocar (Galeria)" else "Galeria", fontSize = 13.sp)
                     }
                 }
                 cameraPermissionError?.let {
                     Text(it, color = AppColors.CrimsonAlert, fontSize = 12.sp)
                 }
-                if (pickedPhotoUri != null || !existing?.photoLocalPath.isNullOrBlank()) {
-                    val model: Any? = pickedPhotoUri ?: existing?.photoLocalPath?.let { File(it) }
+                if (pickedPhotoUri != null) {
+                    val uriKey = pickedPhotoUri.toString()
+                    val previewReq = remember(uriKey) {
+                        ImageRequest.Builder(context)
+                            .data(pickedPhotoUri)
+                            .memoryCacheKey(uriKey)
+                            .crossfade(false)
+                            .build()
+                    }
                     Image(
-                        painter = rememberAsyncImagePainter(model),
+                        painter = rememberAsyncImagePainter(model = previewReq),
                         contentDescription = "Prévia da foto",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(12.dp))
                     )
+                } else if (!removePhoto && !existing?.photoLocalPath.isNullOrBlank()) {
+                    MedicationPhotoImage(
+                        localPath = existing?.photoLocalPath,
+                        photoUpdatedAtUtcMs = existing?.photoUpdatedAtUtcMs,
+                        contentDescription = "Prévia da foto",
+                        modifier = Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(12.dp)),
+                        placeholder = {}
+                    )
+                }
+                if (hasPhoto) {
+                    TextButton(
+                        onClick = {
+                            pickedPhotoUri = null
+                            removePhoto = true
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, tint = AppColors.CrimsonAlert)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Remover foto", color = AppColors.CrimsonAlert)
+                    }
                 }
 
                 OutlinedTextField(
@@ -502,7 +538,7 @@ private fun MedicationEditorDialog(
                         delayToleranceMinutes = parsedTolerance,
                         isActive = existing?.isActive ?: true
                     )
-                    onSave(med, pickedPhotoUri)
+                    onSave(med, pickedPhotoUri, removePhoto)
                 },
                 enabled = validationError == null,
                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.TealPrimary)

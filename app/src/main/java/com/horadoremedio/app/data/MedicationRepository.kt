@@ -175,6 +175,8 @@ class MedicationRepository(
     suspend fun getLatestPrnLog(medicationId: String): PrnLog? =
         dbForCurrentMode().first.prnLogDao().getLatestForMedication(medicationId)?.toDomain()
 
+    fun currentUserId(): String? = authClient.currentUserId()
+
     // --- Onboarding & Pairing ---
 
     suspend fun startLocalDemoMode() {
@@ -185,11 +187,56 @@ class MedicationRepository(
                 onboardingCompleted = true,
                 familyId = "demo-family",
                 familyName = "Demonstração Local",
-                patientName = "Mamãe",
+                patientName = it.patientName.ifBlank { "Mamãe" },
+                displayName = it.displayName.ifBlank { "Você (Cuidador)" },
                 pinHash = PinHasher.hash("1234")
             )
         }
         val db = DatabaseProvider.getDatabase(context, isDemo = true)
+        if (db.familyMemberDao().getAllOnce().isEmpty()) {
+            val now = System.currentTimeMillis()
+            val curSettings = settingsStore.getSnapshot()
+            db.familyMemberDao().upsertAll(
+                listOf(
+                    com.horadoremedio.app.data.local.FamilyMemberEntity(
+                        id = "demo-patient",
+                        familyId = "demo-family",
+                        userId = "demo-patient-uid",
+                        role = ActorRole.PATIENT.name,
+                        displayName = curSettings.patientName.ifBlank { "Mamãe" },
+                        lastSeenAtUtcMs = now,
+                        lastSyncedConfigVersion = 1L,
+                        lastSyncedAtUtcMs = now,
+                        fcmTokenPresent = false,
+                        alertsMuted = false
+                    ),
+                    com.horadoremedio.app.data.local.FamilyMemberEntity(
+                        id = "demo-caregiver-1",
+                        familyId = "demo-family",
+                        userId = "demo-self-uid",
+                        role = ActorRole.CAREGIVER.name,
+                        displayName = curSettings.displayName.ifBlank { "Você (Cuidador)" },
+                        lastSeenAtUtcMs = now,
+                        lastSyncedConfigVersion = 1L,
+                        lastSyncedAtUtcMs = now,
+                        fcmTokenPresent = true,
+                        alertsMuted = curSettings.caregiverAlertsMuted
+                    ),
+                    com.horadoremedio.app.data.local.FamilyMemberEntity(
+                        id = "demo-caregiver-2",
+                        familyId = "demo-family",
+                        userId = "demo-other-uid",
+                        role = ActorRole.CAREGIVER.name,
+                        displayName = "Outro familiar",
+                        lastSeenAtUtcMs = now - 600_000L,
+                        lastSyncedConfigVersion = 1L,
+                        lastSyncedAtUtcMs = now - 600_000L,
+                        fcmTokenPresent = true,
+                        alertsMuted = false
+                    )
+                )
+            )
+        }
         if (db.medicationDao().getAllOnce().isEmpty()) {
             importInitialMotherRoutinePreset()
         } else {
@@ -309,15 +356,21 @@ class MedicationRepository(
 
     // --- Medications CRUD ---
 
-    suspend fun saveMedication(med: Medication, pickedPhotoUri: Uri? = null) {
+    suspend fun saveMedication(
+        med: Medication,
+        pickedPhotoUri: Uri? = null,
+        removePhoto: Boolean = false
+    ) {
         val (db, isDemo) = dbForCurrentMode()
         val s = settingsStore.getSnapshot()
         val now = System.currentTimeMillis()
         val familyId = s.familyId.ifBlank { "demo-family" }
 
+        val oldStorageKey = med.photoStorageKey
         var localPhotoPath = med.photoLocalPath
         var storageKey = med.photoStorageKey
         var photoUpdatedAt = med.photoUpdatedAtUtcMs
+        var photoDeleted = false
 
         if (pickedPhotoUri != null) {
             val saved = photoStore.saveFromUri(med.id, pickedPhotoUri)
@@ -326,6 +379,12 @@ class MedicationRepository(
                 storageKey = "$familyId/${med.id}.jpg"
                 photoUpdatedAt = now
             }
+        } else if (removePhoto) {
+            photoStore.delete(med.id)
+            localPhotoPath = null
+            storageKey = null
+            photoUpdatedAt = null
+            photoDeleted = true
         }
 
         val finalMed = med.copy(
@@ -344,6 +403,14 @@ class MedicationRepository(
                         opType = OP_UPLOAD_PHOTO,
                         entityId = finalMed.id,
                         payloadJson = storageKey
+                    )
+                )
+            } else if (photoDeleted && !oldStorageKey.isNullOrBlank()) {
+                db.pendingSyncOpDao().enqueue(
+                    PendingSyncOpEntity(
+                        opType = OP_DELETE_PHOTO,
+                        entityId = finalMed.id,
+                        payloadJson = oldStorageKey
                     )
                 )
             }
@@ -646,6 +713,104 @@ class MedicationRepository(
         rescheduleLocalAlarms()
     }
 
+    suspend fun updatePatientName(newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val (db, isDemo) = dbForCurrentMode()
+        val s = settingsStore.getSnapshot()
+        settingsStore.update {
+            it.copy(
+                patientName = clean,
+                displayName = if (it.appMode == AppMode.PATIENT) clean else it.displayName
+            )
+        }
+        db.familyMemberDao().updatePatientDisplayName(clean)
+        if (!isDemo && s.isCloudConfigured && s.familyId.isNotBlank()) {
+            enqueueFamilyPatch(db, s.familyId, FamilyPatchPayload(patientName = clean))
+            scope.launch { runCatching { flushOutbox() } }
+        }
+    }
+
+    suspend fun updateMyCaregiverName(newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val (db, isDemo) = dbForCurrentMode()
+        val s = settingsStore.getSnapshot()
+        settingsStore.update { it.copy(displayName = clean) }
+        val localUid = if (isDemo) "demo-self-uid" else authClient.currentUserId()
+        if (!localUid.isNullOrBlank()) {
+            db.familyMemberDao().updateDisplayNameByUserId(localUid, clean)
+        }
+        if (!isDemo && s.isCloudConfigured && s.familyId.isNotBlank()) {
+            db.pendingSyncOpDao().enqueue(
+                PendingSyncOpEntity(
+                    opType = OP_RENAME_SELF,
+                    entityId = s.familyId,
+                    payloadJson = json.encodeToString(
+                        RenameSelfPayload.serializer(),
+                        RenameSelfPayload(familyId = s.familyId, displayName = clean)
+                    )
+                )
+            )
+            scope.launch { runCatching { flushOutbox() } }
+        }
+    }
+
+    suspend fun renameFamilyMember(member: FamilyMember, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val (db, isDemo) = dbForCurrentMode()
+        val s = settingsStore.getSnapshot()
+        db.familyMemberDao().updateDisplayName(member.id, clean)
+        val selfUid = authClient.currentUserId()
+        val isSelf = (isDemo && member.id == "demo-caregiver-1") ||
+            (!selfUid.isNullOrBlank() && member.userId == selfUid)
+        if (member.role == ActorRole.PATIENT || isSelf) {
+            settingsStore.update {
+                it.copy(
+                    patientName = if (member.role == ActorRole.PATIENT) clean else it.patientName,
+                    displayName = if (isSelf) clean else it.displayName
+                )
+            }
+        }
+        if (!isDemo && s.isCloudConfigured && s.familyId.isNotBlank()) {
+            db.pendingSyncOpDao().enqueue(
+                PendingSyncOpEntity(
+                    opType = OP_RENAME_MEMBER,
+                    entityId = member.id,
+                    payloadJson = json.encodeToString(
+                        RenameMemberPayload.serializer(),
+                        RenameMemberPayload(memberId = member.id, displayName = clean)
+                    )
+                )
+            )
+            scope.launch { runCatching { flushOutbox() } }
+        }
+    }
+
+    suspend fun setCaregiverAlertsMuted(muted: Boolean) {
+        val (db, isDemo) = dbForCurrentMode()
+        val s = settingsStore.getSnapshot()
+        settingsStore.update { it.copy(caregiverAlertsMuted = muted) }
+        val localUid = if (isDemo) "demo-self-uid" else authClient.currentUserId()
+        if (!localUid.isNullOrBlank()) {
+            db.familyMemberDao().updateAlertsMutedByUserId(localUid, muted)
+        }
+        if (!isDemo && s.isCloudConfigured && s.familyId.isNotBlank()) {
+            db.pendingSyncOpDao().enqueue(
+                PendingSyncOpEntity(
+                    opType = OP_SET_ALERTS_MUTED,
+                    entityId = s.familyId,
+                    payloadJson = json.encodeToString(
+                        AlertsMutedPayload.serializer(),
+                        AlertsMutedPayload(familyId = s.familyId, muted = muted)
+                    )
+                )
+            )
+            scope.launch { runCatching { flushOutbox() } }
+        }
+    }
+
     suspend fun sendHeartbeat() {
         refreshCachedCloudConfig()
         val s = settingsStore.getSnapshot()
@@ -655,7 +820,8 @@ class MedicationRepository(
                 familyId = s.familyId,
                 syncedConfigVersion = s.lastSyncedConfigVersion,
                 fcmToken = tokenStore.getFcmToken(),
-                timezone = s.timezone
+                timezone = s.timezone,
+                alertsMuted = if (s.appMode == AppMode.CAREGIVER) s.caregiverAlertsMuted else null
             )
         }
     }
@@ -709,28 +875,38 @@ class MedicationRepository(
         val db = DatabaseProvider.getDatabase(context, isDemo = false)
         val nowMs = System.currentTimeMillis()
 
-        // 1. PULL remote state FIRST so queued offline ops reconcile against server truth
+        // 1. PULL dose_logs FIRST so queued offline dose ops reconcile against server truth
         //    before flushing (prevents stale offline SNOOZED overwriting Caregiver TAKEN).
-        val familyDto = apiClient.fetchFamily(s.familyId)
-        val medDtos = apiClient.fetchMedications(s.familyId)
-        val fromDate = LocalDate.now(ZoneId.of(familyDto?.timezone ?: s.timezone)).minusDays(60).toString()
+        val initialZone = runCatching { ZoneId.of(s.timezone) }.getOrDefault(ZoneId.systemDefault())
+        val fromDate = LocalDate.now(initialZone).minusDays(60).toString()
         val logDtos = apiClient.fetchDoseLogs(s.familyId, fromDate)
-        val prnDtos = apiClient.fetchPrnLogs(s.familyId)
-        val pauseDtos = apiClient.fetchPausePeriods(s.familyId)
-        val memberDtos = apiClient.fetchFamilyMembers(s.familyId)
 
         val remoteLogsByKey = logDtos.associate { dto ->
             val d = dto.toDomain()
             "${d.medicationId}|${d.scheduledLocalDate}|${ScheduleCalculator.formatLocalTime(d.scheduledLocalTime)}" to d
         }
 
-        // 2. Reconcile and flush pending outbox ops against fetched remote state
+        // 2. Reconcile and flush pending outbox ops against fetched remote dose state
         flushOutboxInternal(db, remoteLogsByKey)
+
+        // 3. PULL remaining tables AFTER flush so newly flushed renames, mutes, patches,
+        //    and photo removals are not clobbered by pre-flush snapshots.
+        val familyDto = apiClient.fetchFamily(s.familyId)
+        val medDtos = apiClient.fetchMedications(s.familyId)
+        val prnDtos = apiClient.fetchPrnLogs(s.familyId)
+        val pauseDtos = apiClient.fetchPausePeriods(s.familyId)
+        val memberDtos = apiClient.fetchFamilyMembers(s.familyId)
+        val remainingOps = db.pendingSyncOpDao().getAllOrdered()
+        val hasPendingFamilyPatch = remainingOps.any { it.opType == OP_PATCH_FAMILY }
+        val pendingMedIds = remainingOps.filter { it.opType == OP_UPSERT_MED }.map { it.entityId }.toSet()
+        val hasPendingMemberEdit = remainingOps.any {
+            it.opType == OP_RENAME_SELF || it.opType == OP_RENAME_MEMBER || it.opType == OP_SET_ALERTS_MUTED
+        }
 
         var sawPauseActivated = false
         var sawRemoteClose = false
 
-        if (familyDto != null) {
+        if (familyDto != null && !hasPendingFamilyPatch) {
             if (familyDto.isPaused && !s.isPaused) sawPauseActivated = true
             settingsStore.update {
                 it.copy(
@@ -751,18 +927,27 @@ class MedicationRepository(
             }
         }
 
-        // Merge medications and cache private photos locally for offline AlarmActivity
+        // Merge medications and cache/clear private photos locally for offline AlarmActivity
         val localMedsById = db.medicationDao().getAllOnce().associateBy { it.id }
-        val mergedMeds = medDtos.map { dto ->
+        val mergedMeds = medDtos.mapNotNull { dto ->
+            if (dto.id in pendingMedIds) return@mapNotNull null
             val existing = localMedsById[dto.id]
             var localPath = existing?.photoLocalPath
-            val remoteUpdated = parseIsoMs(dto.photoUpdatedAtUtc)
-            val needsPhotoDownload = !dto.photoStorageKey.isNullOrBlank() &&
-                (localPath.isNullOrBlank() || existing?.photoUpdatedAtUtcMs != remoteUpdated || !java.io.File(localPath).exists())
-            if (needsPhotoDownload) {
-                val bytes = runCatching { apiClient.downloadMedicationPhoto(dto.photoStorageKey!!) }.getOrNull()
-                if (bytes != null) {
-                    localPath = photoStore.saveFromBytes(dto.id, bytes)
+            if (dto.photoStorageKey.isNullOrBlank()) {
+                if (!localPath.isNullOrBlank() || photoStore.fileFor(dto.id).exists()) {
+                    photoStore.delete(dto.id)
+                }
+                localPath = null
+            } else {
+                val remoteUpdated = parseIsoMs(dto.photoUpdatedAtUtc)
+                val needsPhotoDownload = localPath.isNullOrBlank() ||
+                    existing?.photoUpdatedAtUtcMs != remoteUpdated ||
+                    !java.io.File(localPath).exists()
+                if (needsPhotoDownload) {
+                    val bytes = runCatching { apiClient.downloadMedicationPhoto(dto.photoStorageKey) }.getOrNull()
+                    if (bytes != null) {
+                        localPath = photoStore.saveFromBytes(dto.id, bytes)
+                    }
                 }
             }
             dto.toDomain(localPath).toEntity()
@@ -789,10 +974,22 @@ class MedicationRepository(
 
         if (prnDtos.isNotEmpty()) db.prnLogDao().upsertAll(prnDtos.map { it.toDomain().toEntity() })
         if (pauseDtos.isNotEmpty()) db.pausePeriodDao().upsertAll(pauseDtos.map { it.toDomain().toEntity() })
-        if (memberDtos.isNotEmpty()) {
+        if (memberDtos.isNotEmpty() && !hasPendingMemberEdit) {
             val entities = memberDtos.map { it.toDomain().toEntity() }
             db.familyMemberDao().upsertAll(entities)
             db.familyMemberDao().deleteNotIn(entities.map { it.id })
+            val currentUid = authClient.currentUserId()
+            val selfMember = if (!currentUid.isNullOrBlank()) {
+                memberDtos.firstOrNull { it.userId == currentUid }
+            } else null
+            if (selfMember != null) {
+                settingsStore.update { cur ->
+                    cur.copy(
+                        displayName = selfMember.displayName.ifBlank { cur.displayName },
+                        caregiverAlertsMuted = if (cur.appMode == AppMode.CAREGIVER) selfMember.alertsMuted else cur.caregiverAlertsMuted
+                    )
+                }
+            }
         }
 
         val updatedSettings = settingsStore.getSnapshot()
@@ -812,14 +1009,15 @@ class MedicationRepository(
             }
         }
 
-        // Send heartbeat for BOTH Patient and Caregiver so rotated FCM tokens always sync!
+        // Send heartbeat for BOTH Patient and Caregiver so rotated FCM tokens & mute state always sync!
         if (updatedSettings.appMode == AppMode.PATIENT || updatedSettings.appMode == AppMode.CAREGIVER) {
             runCatching {
                 apiClient.sendHeartbeat(
                     familyId = updatedSettings.familyId,
                     syncedConfigVersion = updatedSettings.lastSyncedConfigVersion,
                     fcmToken = tokenStore.getFcmToken(),
-                    timezone = updatedSettings.timezone
+                    timezone = updatedSettings.timezone,
+                    alertsMuted = if (updatedSettings.appMode == AppMode.CAREGIVER) updatedSettings.caregiverAlertsMuted else null
                 )
             }
         }
@@ -865,6 +1063,7 @@ class MedicationRepository(
                         val bytes = photoStore.readBytes(op.entityId)
                         if (bytes != null) apiClient.uploadMedicationPhoto(op.payloadJson, bytes)
                     }
+                    OP_DELETE_PHOTO -> apiClient.deleteMedicationPhoto(op.payloadJson)
                     OP_UPSERT_MED -> apiClient.upsertMedication(json.decodeFromString(MedicationDto.serializer(), op.payloadJson))
                     OP_UPSERT_DOSE -> apiClient.upsertDoseLog(json.decodeFromString(DoseLogDto.serializer(), op.payloadJson))
                     OP_INSERT_PRN -> apiClient.insertPrnLog(json.decodeFromString(PrnLogDto.serializer(), op.payloadJson))
@@ -873,6 +1072,7 @@ class MedicationRepository(
                         val p = json.decodeFromString(FamilyPatchPayload.serializer(), op.payloadJson)
                         apiClient.patchFamilySettings(
                             familyId = op.entityId,
+                            patientName = p.patientName,
                             ttsEnabled = p.ttsEnabled,
                             snoozeMinutes = p.snoozeMinutes,
                             defaultDelayMinutes = p.defaultDelayMinutes,
@@ -883,6 +1083,18 @@ class MedicationRepository(
                             pausedUntilUtc = p.pausedUntilUtc,
                             clearPauseFields = p.clearPauseFields
                         )
+                    }
+                    OP_RENAME_MEMBER -> {
+                        val p = json.decodeFromString(RenameMemberPayload.serializer(), op.payloadJson)
+                        apiClient.renameFamilyMember(p.memberId, p.displayName)
+                    }
+                    OP_RENAME_SELF -> {
+                        val p = json.decodeFromString(RenameSelfPayload.serializer(), op.payloadJson)
+                        apiClient.updateMyDisplayName(p.familyId, p.displayName)
+                    }
+                    OP_SET_ALERTS_MUTED -> {
+                        val p = json.decodeFromString(AlertsMutedPayload.serializer(), op.payloadJson)
+                        apiClient.setMyAlertsMuted(p.familyId, p.muted)
                     }
                 }
             }
@@ -911,6 +1123,7 @@ class MedicationRepository(
 
     @kotlinx.serialization.Serializable
     private data class FamilyPatchPayload(
+        val patientName: String? = null,
         val ttsEnabled: Boolean? = null,
         val snoozeMinutes: Int? = null,
         val defaultDelayMinutes: Int? = null,
@@ -922,13 +1135,35 @@ class MedicationRepository(
         val clearPauseFields: Boolean = false
     )
 
+    @kotlinx.serialization.Serializable
+    private data class RenameMemberPayload(
+        val memberId: String,
+        val displayName: String
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class RenameSelfPayload(
+        val familyId: String,
+        val displayName: String
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class AlertsMutedPayload(
+        val familyId: String,
+        val muted: Boolean
+    )
+
     companion object {
         private const val MAX_OUTBOX_ATTEMPTS = 5
         private const val OP_UPLOAD_PHOTO = "UPLOAD_PHOTO"
+        private const val OP_DELETE_PHOTO = "DELETE_PHOTO"
         private const val OP_UPSERT_MED = "UPSERT_MED"
         private const val OP_UPSERT_DOSE = "UPSERT_DOSE"
         private const val OP_INSERT_PRN = "INSERT_PRN"
         private const val OP_UPSERT_PAUSE = "UPSERT_PAUSE"
         private const val OP_PATCH_FAMILY = "PATCH_FAMILY"
+        private const val OP_RENAME_MEMBER = "RENAME_MEMBER"
+        private const val OP_RENAME_SELF = "RENAME_SELF"
+        private const val OP_SET_ALERTS_MUTED = "SET_ALERTS_MUTED"
     }
 }

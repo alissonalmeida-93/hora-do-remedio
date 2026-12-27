@@ -37,6 +37,7 @@ import java.time.ZonedDateTime
 class MedicationRepositorySyncTest {
 
     private lateinit var server: MockWebServer
+    private lateinit var httpClient: OkHttpClient
 
     private class FakeTokenStore : TokenStore {
         private var session: AuthSession? = AuthSession(
@@ -57,10 +58,19 @@ class MedicationRepositorySyncTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
+        httpClient = OkHttpClient.Builder()
+            .connectionPool(okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.MILLISECONDS))
+            .addNetworkInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().header("Connection", "close").build())
+            }
+            .build()
     }
 
     @After
     fun tearDown() {
+        httpClient.dispatcher.cancelAll()
+        httpClient.connectionPool.evictAll()
+        httpClient.dispatcher.executorService.shutdown()
         DatabaseProvider.closeAll()
         server.shutdown()
     }
@@ -83,7 +93,7 @@ class MedicationRepositorySyncTest {
             settingsStore = settings,
             tokenStore = FakeTokenStore(),
             photoStore = LocalPhotoStore(ctx),
-            httpClient = OkHttpClient(),
+            httpClient = httpClient,
             onDismissActiveAlarm = {}
         )
 
@@ -155,7 +165,7 @@ class MedicationRepositorySyncTest {
             settingsStore = settings,
             tokenStore = FakeTokenStore(),
             photoStore = LocalPhotoStore(ctx),
-            httpClient = OkHttpClient(),
+            httpClient = httpClient,
             onDismissActiveAlarm = { alarmDismissed = true }
         )
 
@@ -219,7 +229,7 @@ class MedicationRepositorySyncTest {
             settingsStore = settings,
             tokenStore = FakeTokenStore(),
             photoStore = LocalPhotoStore(ctx),
-            httpClient = OkHttpClient(),
+            httpClient = httpClient,
             onDismissActiveAlarm = { dismissed = true }
         )
 
@@ -254,7 +264,7 @@ class MedicationRepositorySyncTest {
             settingsStore = settings,
             tokenStore = FakeTokenStore(),
             photoStore = LocalPhotoStore(ctx),
-            httpClient = OkHttpClient(),
+            httpClient = httpClient,
             onDismissActiveAlarm = {}
         )
 
@@ -353,7 +363,7 @@ class MedicationRepositorySyncTest {
             settingsStore = settings,
             tokenStore = FakeTokenStore(),
             photoStore = LocalPhotoStore(ctx),
-            httpClient = OkHttpClient(),
+            httpClient = httpClient,
             onDismissActiveAlarm = {}
         )
         repo.syncNow()
@@ -427,7 +437,7 @@ class MedicationRepositorySyncTest {
             settingsStore = settings,
             tokenStore = FakeTokenStore(),
             photoStore = LocalPhotoStore(ctx),
-            httpClient = OkHttpClient(),
+            httpClient = httpClient,
             onDismissActiveAlarm = { dismissed = true }
         )
         repo.syncNow()

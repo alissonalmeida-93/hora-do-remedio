@@ -9,7 +9,6 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,12 +50,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import coil.compose.rememberAsyncImagePainter
 import com.horadoremedio.app.data.local.DatabaseProvider
 import com.horadoremedio.app.data.local.SettingsStore
 import com.horadoremedio.app.data.local.toDomain
@@ -69,11 +66,11 @@ import com.horadoremedio.app.domain.DoseLog
 import com.horadoremedio.app.domain.DoseStatus
 import com.horadoremedio.app.domain.ScheduleCalculator
 import com.horadoremedio.app.domain.SkipReason
+import com.horadoremedio.app.ui.components.MedicationPhotoImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
@@ -521,17 +518,14 @@ private fun AlarmMedicationCard(
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val photoFile = med.photoLocalPath?.let { File(it) }?.takeIf { it.exists() }
-                if (photoFile != null) {
-                    Image(
-                        painter = rememberAsyncImagePainter(photoFile),
-                        contentDescription = "Foto de ${med.name}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(92.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                    )
-                } else {
+                MedicationPhotoImage(
+                    localPath = med.photoLocalPath,
+                    photoUpdatedAtUtcMs = med.photoUpdatedAtUtcMs,
+                    contentDescription = "Foto de ${med.name}",
+                    modifier = Modifier
+                        .size(92.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                ) {
                     Box(
                         modifier = Modifier
                             .size(84.dp)

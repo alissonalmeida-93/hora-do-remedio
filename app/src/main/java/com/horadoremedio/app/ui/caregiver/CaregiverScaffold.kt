@@ -43,6 +43,7 @@ import com.horadoremedio.app.ui.theme.AppColors
 fun CaregiverScaffold(
     settings: StoredSettings,
     members: List<FamilyMember>,
+    currentUserId: String?,
     medications: List<Medication>,
     allMedications: List<Medication>,
     doseLogs: List<DoseLog>,
@@ -57,11 +58,15 @@ fun CaregiverScaffold(
     onManualMarkTaken: (TimelineSlotItem) -> Unit,
     onManualSkip: (TimelineSlotItem, String?) -> Unit,
     onManualUndo: (TimelineSlotItem) -> Unit,
-    onSaveMedication: (Medication, Uri?) -> Unit,
+    onSaveMedication: (Medication, Uri?, Boolean) -> Unit,
     onToggleMedicationActive: (Medication, Boolean) -> Unit,
     onArchiveMedication: (String) -> Unit,
     onImportInitialPreset: () -> Unit,
     onToggleTts: (Boolean) -> Unit,
+    onToggleCaregiverAlertsMuted: (Boolean) -> Unit,
+    onUpdatePatientName: (String) -> Unit,
+    onUpdateMyCaregiverName: (String) -> Unit,
+    onRenameMember: (FamilyMember, String) -> Unit,
     onSetSnoozeMinutes: (Int) -> Unit,
     onSetDelayToleranceMinutes: (Int) -> Unit,
     onActivatePause: (String, Long?) -> Unit,
@@ -79,7 +84,7 @@ fun CaregiverScaffold(
     var selectedTab by remember { mutableIntStateOf(0) }
     val isDemo = settings.appMode == AppMode.LOCAL_DEMO
     val tabTitle = when (selectedTab) {
-        0 -> if (isDemo) "Cuidador (Demo) • Hoje" else "Hoje • ${settings.patientName}"
+        0 -> if (isDemo) "Hoje • ${settings.patientName} (Demo)" else "Hoje • ${settings.patientName}"
         1 -> "Calendário e Histórico"
         2 -> "Medicamentos (${medications.size})"
         else -> "Ajustes"
@@ -182,9 +187,14 @@ fun CaregiverScaffold(
                     else -> CaregiverSettingsScreen(
                         settings = settings,
                         members = members,
+                        currentUserId = currentUserId,
                         pairingCode = pairingCode,
                         transferCode = transferCode,
                         onToggleTts = onToggleTts,
+                        onToggleCaregiverAlertsMuted = onToggleCaregiverAlertsMuted,
+                        onUpdatePatientName = onUpdatePatientName,
+                        onUpdateMyCaregiverName = onUpdateMyCaregiverName,
+                        onRenameMember = onRenameMember,
                         onSetSnoozeMinutes = onSetSnoozeMinutes,
                         onSetDelayToleranceMinutes = onSetDelayToleranceMinutes,
                         onActivatePause = onActivatePause,

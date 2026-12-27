@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -14,7 +16,7 @@ import androidx.room.RoomDatabase
         FamilyMemberEntity::class,
         PendingSyncOpEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -29,6 +31,12 @@ abstract class AppDatabase : RoomDatabase() {
 object DatabaseProvider {
     const val CLOUD_DB_NAME = "hora_do_remedio.db"
     const val DEMO_DB_NAME = "demo_meds.db"
+
+    val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE family_members ADD COLUMN alertsMuted INTEGER NOT NULL DEFAULT 0")
+        }
+    }
 
     @Volatile
     private var cloudInstance: AppDatabase? = null
@@ -55,6 +63,7 @@ object DatabaseProvider {
 
     private fun build(context: Context, name: String): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .addMigrations(MIGRATION_1_2)
             .fallbackToDestructiveMigration()
             .build()
 

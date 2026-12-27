@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Button
@@ -75,6 +76,7 @@ fun CaregiverTodayScreen(
 ) {
     val isDemo = settings.appMode == AppMode.LOCAL_DEMO
     val patientMember = members.firstOrNull { it.role == ActorRole.PATIENT }
+    val memberNamesByUserId = remember(members) { members.associate { it.userId to it.displayName } }
     val zoneId = remember(settings.timezone) { runCatching { ZoneId.of(settings.timezone) }.getOrDefault(ZoneId.systemDefault()) }
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
     var showPauseDialog by remember { mutableStateOf(false) }
@@ -97,6 +99,33 @@ fun CaregiverTodayScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { Spacer(Modifier.height(4.dp)) }
+
+        if (settings.caregiverAlertsMuted) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AppColors.AmberSoft)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.NotificationsOff,
+                        contentDescription = null,
+                        tint = AppColors.AmberWarn,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Alertas silenciados neste celular — visível apenas ao abrir o app",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF92400E)
+                    )
+                }
+            }
+        }
 
         // Status chips: patient liveness + sync status
         if (!isDemo) {
@@ -232,6 +261,7 @@ fun CaregiverTodayScreen(
                             itemsAtTime.forEach { row ->
                                 CaregiverDoseRow(
                                     row = row,
+                                    memberNamesByUserId = memberNamesByUserId,
                                     zoneId = zoneId,
                                     timeFmt = timeFmt,
                                     onMarkTaken = { onManualMarkTaken(row) },
@@ -257,11 +287,12 @@ fun CaregiverTodayScreen(
             }
             items(todayPrnLogs, key = { it.id }) { prn ->
                 val hhmm = Instant.ofEpochMilli(prn.takenAtUtcMs).atZone(zoneId).format(timeFmt)
+                val actorName = prn.actorUserId?.let { memberNamesByUserId[it] } ?: prn.actorRole.labelPt
                 Card(colors = CardDefaults.cardColors(containerColor = AppColors.AmberSoft), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text("${prn.medicationNameSnapshot} — ${prn.dosageSnapshot}", fontWeight = FontWeight.Bold)
                         Text(
-                            "Registrado às $hhmm por ${prn.actorRole.labelPt}" +
+                            "Registrado às $hhmm por $actorName" +
                                 (prn.note?.let { " • $it" } ?: ""),
                             fontSize = 13.sp,
                             color = AppColors.Ink
@@ -300,6 +331,7 @@ fun CaregiverTodayScreen(
 @Composable
 private fun CaregiverDoseRow(
     row: TimelineSlotItem,
+    memberNamesByUserId: Map<String, String>,
     zoneId: ZoneId,
     timeFmt: DateTimeFormatter,
     onMarkTaken: () -> Unit,
@@ -308,21 +340,22 @@ private fun CaregiverDoseRow(
 ) {
     val med = row.slot.medication
     val log = row.log
+    val actorLabel = log?.actorUserId?.let { memberNamesByUserId[it] } ?: log?.actorRole?.labelPt ?: ""
     val (badgeBg, badgeFg, badgeText) = when (row.displayStatus) {
         TimelineSlotDisplayStatus.TAKEN -> {
             val hhmm = log?.takenAtUtcMs?.let { Instant.ofEpochMilli(it).atZone(zoneId).format(timeFmt) } ?: ""
-            Triple(AppColors.EmeraldSoft, AppColors.EmeraldTaken, "Tomado $hhmm • ${log?.actorRole?.labelPt ?: ""}")
+            Triple(AppColors.EmeraldSoft, AppColors.EmeraldTaken, "Tomado $hhmm • $actorLabel")
         }
         TimelineSlotDisplayStatus.TAKEN_LATE -> {
             val hhmm = log?.takenAtUtcMs?.let { Instant.ofEpochMilli(it).atZone(zoneId).format(timeFmt) } ?: ""
-            Triple(AppColors.AmberSoft, AppColors.AmberWarn, "Tomado atrasado $hhmm • ${log?.actorRole?.labelPt ?: ""}")
+            Triple(AppColors.AmberSoft, AppColors.AmberWarn, "Tomado atrasado $hhmm • $actorLabel")
         }
         TimelineSlotDisplayStatus.SNOOZED -> Triple(AppColors.AmberSoft, AppColors.AmberWarn, "Adiado (${log?.snoozeCount ?: 1}x)")
         TimelineSlotDisplayStatus.DELAYED -> Triple(AppColors.CrimsonSoft, AppColors.CrimsonAlert, "Atrasado")
         TimelineSlotDisplayStatus.SKIPPED -> Triple(
             AppColors.CrimsonSoft,
             AppColors.CrimsonAlert,
-            "Pulado${log?.skipReason?.let { " ($it)" } ?: ""} • ${log?.actorRole?.labelPt ?: ""}"
+            "Pulado${log?.skipReason?.let { " ($it)" } ?: ""} • $actorLabel"
         )
         TimelineSlotDisplayStatus.PAUSED_HOSPITAL -> Triple(AppColors.HospitalSoft, AppColors.HospitalSlate, "Pausado (Hospital)")
         TimelineSlotDisplayStatus.PENDING -> Triple(Color(0xFFF3F4F6), AppColors.MutedInk, "Pendente")

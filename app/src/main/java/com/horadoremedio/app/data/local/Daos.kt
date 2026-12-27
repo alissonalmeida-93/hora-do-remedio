@@ -140,6 +140,18 @@ interface FamilyMemberDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(entities: List<FamilyMemberEntity>)
 
+    @Query("UPDATE family_members SET displayName = :newName WHERE id = :memberId")
+    suspend fun updateDisplayName(memberId: String, newName: String)
+
+    @Query("UPDATE family_members SET displayName = :newName WHERE role = 'PATIENT'")
+    suspend fun updatePatientDisplayName(newName: String)
+
+    @Query("UPDATE family_members SET displayName = :newName WHERE userId = :userId")
+    suspend fun updateDisplayNameByUserId(userId: String, newName: String)
+
+    @Query("UPDATE family_members SET alertsMuted = :muted WHERE userId = :userId")
+    suspend fun updateAlertsMutedByUserId(userId: String, muted: Boolean)
+
     @Query("DELETE FROM family_members WHERE id NOT IN (:keepIds)")
     suspend fun deleteNotIn(keepIds: List<String>)
 

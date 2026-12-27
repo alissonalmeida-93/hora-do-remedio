@@ -79,7 +79,8 @@ Você **não precisa** criar nenhuma conta para testar alarmes, voz falada, foto
    ```
    O Gradle detecta o `google-services.json` automaticamente e habilita o Firebase FCM!
 3. No **celular da paciente**: escolha **Celular do Paciente**, defina um PIN de 4 dígitos, conclua o checklist de permissões e gere o código de 6 dígitos / QR Code.
-4. No **celular de cada cuidador**: escolha **Celular do Cuidador**, permita notificações e escaneie o QR Code (ou digite o código de 6 dígitos).
+4. No **celular de cada cuidador** (você pode conectar quantos cuidadores quiser para monitorar o mesmo paciente): escolha **Celular do Cuidador**, permita notificações e escaneie o QR Code (ou digite o código de 6 dígitos).
+   - Em **Ajustes**, é possível **editar o nome do paciente e o nome de cada cuidador**, **trocar ou remover a foto** dos remédios em **Remédios**, e ativar **Silenciar alertas neste celular** para o cuidador que quiser ver tudo apenas ao abrir o app (sem afetar os alertas dos outros cuidadores).
 5. Na aba **Remédios** do cuidador, toque em **Carregar rotina inicial (14 remédios)** se quiser já iniciar com todos os 14 medicamentos cadastrados!
 
 ---

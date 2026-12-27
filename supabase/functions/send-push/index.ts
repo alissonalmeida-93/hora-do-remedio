@@ -204,6 +204,9 @@ Deno.serve(async (req) => {
     if (row.exclude_user_id) {
       membersQuery = membersQuery.neq("user_id", row.exclude_user_id);
     }
+    if (row.target_role === "caregiver") {
+      membersQuery = membersQuery.eq("alerts_muted", false);
+    }
 
     const { data: targets } = await membersQuery;
     const validTargets = (targets ?? []).filter((t) => Boolean(t.fcm_token));
@@ -215,7 +218,7 @@ Deno.serve(async (req) => {
           status: "sent",
           claimed_at: null,
           sent_at: new Date().toISOString(),
-          last_error: "No target FCM tokens",
+          last_error: "No unmuted target FCM tokens",
         })
         .eq("id", row.id);
       continue;

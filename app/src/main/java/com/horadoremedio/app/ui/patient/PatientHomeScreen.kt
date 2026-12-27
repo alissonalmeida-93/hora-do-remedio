@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MedicalServices
@@ -59,7 +60,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.rememberAsyncImagePainter
 import com.horadoremedio.app.data.local.PinHasher
 import com.horadoremedio.app.data.local.StoredSettings
 import com.horadoremedio.app.data.remote.PairingCodeResponse
@@ -70,14 +70,15 @@ import com.horadoremedio.app.domain.ScheduleCalculator
 import com.horadoremedio.app.domain.TimelineSlotDisplayStatus
 import com.horadoremedio.app.domain.TimelineSlotItem
 import com.horadoremedio.app.ui.components.CloudConfigDialog
+import com.horadoremedio.app.ui.components.EditNameDialog
 import com.horadoremedio.app.ui.components.HospitalPauseDialog
+import com.horadoremedio.app.ui.components.MedicationPhotoImage
 import com.horadoremedio.app.ui.components.PermissionChecklistCard
 import com.horadoremedio.app.ui.components.PinDialog
 import com.horadoremedio.app.ui.components.PrnLogDialog
 import com.horadoremedio.app.ui.components.QrCodeCard
 import com.horadoremedio.app.ui.components.formatRelativeMinutesPt
 import com.horadoremedio.app.ui.theme.AppColors
-import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -96,6 +97,7 @@ fun PatientHomeScreen(
     onLogPrn: (Medication, String?) -> Unit,
     onToggleTts: (Boolean) -> Unit,
     onSetSnoozeMinutes: (Int) -> Unit,
+    onUpdatePatientName: (String) -> Unit,
     onActivatePause: (String, Long?) -> Unit,
     onResumePause: () -> Unit,
     onGeneratePairingCode: () -> Unit,
@@ -109,6 +111,7 @@ fun PatientHomeScreen(
     var showPinPrompt by remember { mutableStateOf(false) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showEditPatientNameDialog by remember { mutableStateOf(false) }
     var showPrnDialog by remember { mutableStateOf(false) }
     var showPauseDialog by remember { mutableStateOf(false) }
     var showCloudDialog by remember { mutableStateOf(false) }
@@ -146,7 +149,7 @@ fun PatientHomeScreen(
                 title = {
                     Column {
                         Text(
-                            text = if (isDemo) "Hora do Remédio (Demo)" else "Olá, ${settings.patientName}",
+                            text = if (isDemo) "Olá, ${settings.patientName} (Demo)" else "Olá, ${settings.patientName}",
                             fontWeight = FontWeight.Bold,
                             fontSize = 21.sp
                         )
@@ -357,6 +360,20 @@ fun PatientHomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            Text("Nome do paciente", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(settings.patientName, fontSize = 14.sp, color = AppColors.MutedInk)
+                        }
+                        IconButton(onClick = { showEditPatientNameDialog = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Editar nome", tint = AppColors.TealPrimary)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Voz falada (TTS)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text("Lê o nome e a dose no alarme", fontSize = 13.sp, color = AppColors.MutedInk)
                         }
@@ -456,6 +473,19 @@ fun PatientHomeScreen(
             onDismiss = { showCloudDialog = false }
         )
     }
+
+    if (showEditPatientNameDialog) {
+        EditNameDialog(
+            title = "Editar nome do paciente",
+            label = "Nome do paciente",
+            initialValue = settings.patientName,
+            onConfirm = { newName ->
+                onUpdatePatientName(newName)
+                showEditPatientNameDialog = false
+            },
+            onDismiss = { showEditPatientNameDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -509,15 +539,12 @@ private fun NextMedicationHeroCard(next: TimelineSlotItem?, nowEpochMs: Long) {
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val photoFile = med.photoLocalPath?.let { File(it) }?.takeIf { it.exists() }
-                    if (photoFile != null) {
-                        Image(
-                            painter = rememberAsyncImagePainter(photoFile),
-                            contentDescription = med.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(84.dp).clip(RoundedCornerShape(16.dp))
-                        )
-                    } else {
+                    MedicationPhotoImage(
+                        localPath = med.photoLocalPath,
+                        photoUpdatedAtUtcMs = med.photoUpdatedAtUtcMs,
+                        contentDescription = med.name,
+                        modifier = Modifier.size(84.dp).clip(RoundedCornerShape(16.dp))
+                    ) {
                         Box(
                             modifier = Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)).background(AppColors.TealSoft),
                             contentAlignment = Alignment.Center

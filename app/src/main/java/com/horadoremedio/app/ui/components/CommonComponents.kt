@@ -69,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +79,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.google.zxing.BarcodeFormat
@@ -88,12 +91,81 @@ import com.horadoremedio.app.domain.PrnLog
 import com.horadoremedio.app.domain.ScheduleCalculator
 import com.horadoremedio.app.domain.SkipReason
 import com.horadoremedio.app.ui.theme.AppColors
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
+
+@Composable
+fun MedicationPhotoImage(
+    localPath: String?,
+    photoUpdatedAtUtcMs: Long?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    placeholder: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val file = localPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    if (file != null) {
+        val versionKey = "${file.absolutePath}|${photoUpdatedAtUtcMs ?: 0L}|${file.lastModified()}|${file.length()}"
+        val request = remember(versionKey) {
+            ImageRequest.Builder(context)
+                .data(file)
+                .memoryCacheKey(versionKey)
+                .diskCacheKey(versionKey)
+                .crossfade(false)
+                .build()
+        }
+        Image(
+            painter = rememberAsyncImagePainter(model = request),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        placeholder()
+    }
+}
+
+@Composable
+fun EditNameDialog(
+    title: String,
+    label: String,
+    initialValue: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var value by remember(initialValue) { mutableStateOf(initialValue) }
+    val clean = value.trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text(label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(clean) },
+                enabled = clean.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(containerColor = AppColors.TealPrimary)
+            ) {
+                Text("Salvar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
 
 @Composable
 fun PinDialog(

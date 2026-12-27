@@ -53,6 +53,7 @@ data class FamilyMemberDto(
     val role: String,
     @SerialName("display_name") val displayName: String = "",
     @SerialName("fcm_token") val fcmToken: String? = null,
+    @SerialName("alerts_muted") val alertsMuted: Boolean = false,
     @SerialName("last_seen_at") val lastSeenAt: String? = null,
     @SerialName("last_synced_config_version") val lastSyncedConfigVersion: Long = 0L,
     @SerialName("last_synced_at") val lastSyncedAt: String? = null
@@ -70,7 +71,8 @@ data class FamilyMemberDto(
         lastSeenAtUtcMs = parseIsoMs(lastSeenAt),
         lastSyncedConfigVersion = lastSyncedConfigVersion,
         lastSyncedAtUtcMs = parseIsoMs(lastSyncedAt),
-        fcmTokenPresent = !fcmToken.isNullOrBlank()
+        fcmTokenPresent = !fcmToken.isNullOrBlank(),
+        alertsMuted = alertsMuted
     )
 }
 

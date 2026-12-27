@@ -109,7 +109,8 @@ data class FamilyMember(
     val lastSeenAtUtcMs: Long? = null,
     val lastSyncedConfigVersion: Long = 0L,
     val lastSyncedAtUtcMs: Long? = null,
-    val fcmTokenPresent: Boolean = false
+    val fcmTokenPresent: Boolean = false,
+    val alertsMuted: Boolean = false
 )
 
 data class FamilyConfig(

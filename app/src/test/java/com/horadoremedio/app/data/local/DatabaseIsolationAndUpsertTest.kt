@@ -112,4 +112,59 @@ class DatabaseIsolationAndUpsertTest {
         assertEquals("2 cápsulas", rows.first().dosageSnapshot)
         db.close()
     }
+
+    @Test
+    fun familyMember_alertsMutedRoundTrips_andMigration1To2AddsColumn() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = DatabaseProvider.inMemoryForTesting(context)
+        db.familyMemberDao().upsertAll(
+            listOf(
+                FamilyMemberEntity(
+                    id = "m-1",
+                    familyId = "fam-1",
+                    userId = "u-1",
+                    role = "CAREGIVER",
+                    displayName = "Carlos",
+                    lastSeenAtUtcMs = 123L,
+                    lastSyncedConfigVersion = 2L,
+                    lastSyncedAtUtcMs = 123L,
+                    fcmTokenPresent = true,
+                    alertsMuted = true
+                )
+            )
+        )
+        val stored = db.familyMemberDao().getAllOnce().first()
+        assertEquals(true, stored.alertsMuted)
+        assertEquals(true, stored.toDomain().alertsMuted)
+        db.close()
+
+        // Verify MIGRATION_1_2 adds alertsMuted INTEGER NOT NULL DEFAULT 0 on a v1 table
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(1) {
+                    override fun onCreate(s: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        s.execSQL(
+                            "CREATE TABLE IF NOT EXISTS `family_members` (" +
+                                "`id` TEXT NOT NULL, `familyId` TEXT NOT NULL, `userId` TEXT NOT NULL, " +
+                                "`role` TEXT NOT NULL, `displayName` TEXT NOT NULL, `lastSeenAtUtcMs` INTEGER, " +
+                                "`lastSyncedConfigVersion` INTEGER NOT NULL, `lastSyncedAtUtcMs` INTEGER, " +
+                                "`fcmTokenPresent` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                        )
+                        s.execSQL(
+                            "INSERT INTO `family_members` VALUES ('m1','f1','u1','CAREGIVER','Ana',NULL,1,NULL,1)"
+                        )
+                    }
+                    override fun onUpgrade(s: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                })
+                .build()
+        )
+        val rawDb = helper.writableDatabase
+        DatabaseProvider.MIGRATION_1_2.migrate(rawDb)
+        rawDb.query("SELECT alertsMuted FROM family_members WHERE id = 'm1'").use { cursor ->
+            assertEquals(true, cursor.moveToFirst())
+            assertEquals(0, cursor.getInt(0))
+        }
+        helper.close()
+    }
 }

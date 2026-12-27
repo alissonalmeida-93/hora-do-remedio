@@ -21,11 +21,24 @@ class HoraDoRemedioMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
+        processIncomingMessage(
+            data = message.data,
+            fallbackTitle = message.notification?.title,
+            fallbackBody = message.notification?.body
+        )
+    }
+
+    internal fun processIncomingMessage(
+        data: Map<String, String>,
+        fallbackTitle: String?,
+        fallbackBody: String?
+    ) {
         AlarmForegroundService.ensureChannels(applicationContext)
-        val data = message.data
         val eventType = data["type"] ?: "GENERIC"
-        val title = data["title"] ?: message.notification?.title ?: "Hora do Remédio"
-        val body = data["body"] ?: message.notification?.body ?: ""
+        val title = data["title"] ?: fallbackTitle ?: "Hora do Remédio"
+        val body = data["body"] ?: fallbackBody ?: ""
+        val caregiverAlertsMuted = com.horadoremedio.app.data.local.SettingsStore(applicationContext)
+            .isCaregiverAlertsMutedSync()
 
         when (eventType) {
             "SYNC_MEDICATIONS", "PAUSE_CHANGED" -> {
@@ -40,17 +53,19 @@ class HoraDoRemedioMessagingService : FirebaseMessagingService() {
                 SyncWorker.enqueueExpedited(applicationContext)
             }
             "DELAYED_DOSE", "SKIPPED_DOSE", "PRN_LOGGED" -> {
-                showNotification(
-                    channelId = AlarmConstants.CHANNEL_CAREGIVER_ALERTS,
-                    notificationId = AlarmConstants.NOTIFICATION_ID_ALERT_BASE + (System.currentTimeMillis() % 1000).toInt(),
-                    title = title,
-                    body = body,
-                    priority = NotificationCompat.PRIORITY_HIGH
-                )
+                if (!caregiverAlertsMuted) {
+                    showNotification(
+                        channelId = AlarmConstants.CHANNEL_CAREGIVER_ALERTS,
+                        notificationId = AlarmConstants.NOTIFICATION_ID_ALERT_BASE + (System.currentTimeMillis() % 1000).toInt(),
+                        title = title,
+                        body = body,
+                        priority = NotificationCompat.PRIORITY_HIGH
+                    )
+                }
                 SyncWorker.enqueueExpedited(applicationContext)
             }
             else -> {
-                if (body.isNotBlank()) {
+                if (body.isNotBlank() && !caregiverAlertsMuted) {
                     showNotification(
                         channelId = AlarmConstants.CHANNEL_CAREGIVER_ALERTS,
                         notificationId = AlarmConstants.NOTIFICATION_ID_ALERT_BASE,

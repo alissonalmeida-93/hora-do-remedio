@@ -123,6 +123,7 @@ class SupabaseApiClient(
 
     suspend fun patchFamilySettings(
         familyId: String,
+        patientName: String? = null,
         ttsEnabled: Boolean? = null,
         snoozeMinutes: Int? = null,
         defaultDelayMinutes: Int? = null,
@@ -134,6 +135,7 @@ class SupabaseApiClient(
         clearPauseFields: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
+            patientName?.let { put("patient_name", it) }
             ttsEnabled?.let { put("tts_enabled", it) }
             snoozeMinutes?.let { put("snooze_minutes", it) }
             defaultDelayMinutes?.let { put("default_delay_minutes", it) }
@@ -234,13 +236,15 @@ class SupabaseApiClient(
         familyId: String,
         syncedConfigVersion: Long,
         fcmToken: String?,
-        timezone: String
+        timezone: String,
+        alertsMuted: Boolean? = null
     ) = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             put("p_family_id", familyId)
             put("p_synced_config_version", syncedConfigVersion)
             put("p_timezone", timezone)
             fcmToken?.let { put("p_fcm_token", it) }
+            alertsMuted?.let { put("p_alerts_muted", it) }
         }.toString()
         val req = authorizedBuilder("/rest/v1/rpc/heartbeat")
             .post(payload.toRequestBody(jsonMedia))
@@ -267,12 +271,57 @@ class SupabaseApiClient(
         executeEmpty(req)
     }
 
+    suspend fun renameFamilyMember(memberId: String, displayName: String) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("p_member_id", memberId)
+            put("p_display_name", displayName)
+        }.toString()
+        val req = authorizedBuilder("/rest/v1/rpc/rename_family_member")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        executeEmpty(req)
+    }
+
+    suspend fun updateMyDisplayName(familyId: String, displayName: String) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("p_family_id", familyId)
+            put("p_display_name", displayName)
+        }.toString()
+        val req = authorizedBuilder("/rest/v1/rpc/update_my_display_name")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        executeEmpty(req)
+    }
+
+    suspend fun setMyAlertsMuted(familyId: String, muted: Boolean) = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("p_family_id", familyId)
+            put("p_muted", muted)
+        }.toString()
+        val req = authorizedBuilder("/rest/v1/rpc/set_my_alerts_muted")
+            .post(payload.toRequestBody(jsonMedia))
+            .build()
+        executeEmpty(req)
+    }
+
     suspend fun uploadMedicationPhoto(storageKey: String, jpegBytes: ByteArray) = withContext(Dispatchers.IO) {
         val req = authorizedBuilder("/storage/v1/object/medication-photos/$storageKey")
             .header("x-upsert", "true")
             .post(jpegBytes.toRequestBody(jpegMedia))
             .build()
         executeEmpty(req)
+    }
+
+    suspend fun deleteMedicationPhoto(storageKey: String) = withContext(Dispatchers.IO) {
+        val req = authorizedBuilder("/storage/v1/object/medication-photos/$storageKey")
+            .delete()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful && resp.code != 404) {
+                val body = resp.body?.string().orEmpty()
+                throw SupabaseHttpException(resp.code, "Supabase HTTP ${resp.code}: $body")
+            }
+        }
     }
 
     suspend fun downloadMedicationPhoto(storageKey: String): ByteArray? = withContext(Dispatchers.IO) {

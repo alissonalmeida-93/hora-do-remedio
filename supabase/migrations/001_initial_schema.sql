@@ -37,12 +37,17 @@ CREATE TABLE IF NOT EXISTS public.family_members (
     role TEXT NOT NULL CHECK (role IN ('patient', 'caregiver')),
     display_name TEXT NOT NULL DEFAULT '',
     fcm_token TEXT,
+    alerts_muted BOOLEAN NOT NULL DEFAULT false,
     last_seen_at TIMESTAMPTZ,
     last_synced_config_version BIGINT NOT NULL DEFAULT 0,
     last_synced_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (family_id, user_id)
 );
+
+-- Compatibilidade idempotente para bancos já criados antes desta coluna
+ALTER TABLE public.family_members
+    ADD COLUMN IF NOT EXISTS alerts_muted BOOLEAN NOT NULL DEFAULT false;
 
 -- Garante exatamente 1 paciente por família (permite transferência segura de celular)
 CREATE UNIQUE INDEX IF NOT EXISTS one_patient_per_family
@@ -264,6 +269,13 @@ CREATE POLICY med_photos_insert ON storage.objects
 DROP POLICY IF EXISTS med_photos_update ON storage.objects;
 CREATE POLICY med_photos_update ON storage.objects
     FOR UPDATE USING (
+        bucket_id = 'medication-photos'
+        AND (storage.foldername(name))[1] IN (SELECT f::text FROM public.get_my_family_ids() AS f)
+    );
+
+DROP POLICY IF EXISTS med_photos_delete ON storage.objects;
+CREATE POLICY med_photos_delete ON storage.objects
+    FOR DELETE USING (
         bucket_id = 'medication-photos'
         AND (storage.foldername(name))[1] IN (SELECT f::text FROM public.get_my_family_ids() AS f)
     );
@@ -524,11 +536,14 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS public.heartbeat(UUID, BIGINT, TEXT, TEXT);
+
 CREATE OR REPLACE FUNCTION public.heartbeat(
     p_family_id UUID,
     p_synced_config_version BIGINT DEFAULT 0,
     p_timezone TEXT DEFAULT NULL,
-    p_fcm_token TEXT DEFAULT NULL
+    p_fcm_token TEXT DEFAULT NULL,
+    p_alerts_muted BOOLEAN DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -551,7 +566,8 @@ BEGIN
        SET last_seen_at = now(),
            last_synced_config_version = GREATEST(last_synced_config_version, COALESCE(p_synced_config_version, 0)),
            last_synced_at = CASE WHEN p_synced_config_version > 0 THEN now() ELSE last_synced_at END,
-           fcm_token = COALESCE(NULLIF(trim(p_fcm_token), ''), fcm_token)
+           fcm_token = COALESCE(NULLIF(trim(p_fcm_token), ''), fcm_token),
+           alerts_muted = COALESCE(p_alerts_muted, alerts_muted)
      WHERE family_id = p_family_id AND user_id = v_uid;
 
     IF v_role = 'patient' AND p_timezone IS NOT NULL AND trim(p_timezone) <> '' THEN
@@ -610,6 +626,145 @@ BEGIN
     DELETE FROM public.family_members WHERE id = p_member_id;
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION public.rename_family_member(
+    p_member_id UUID,
+    p_display_name TEXT
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_clean TEXT := trim(COALESCE(p_display_name, ''));
+    v_target RECORD;
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'Autenticação necessária';
+    END IF;
+    IF v_clean = '' THEN
+        RAISE EXCEPTION 'Nome inválido';
+    END IF;
+
+    SELECT * INTO v_target FROM public.family_members WHERE id = p_member_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Membro não encontrado';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM public.family_members
+         WHERE family_id = v_target.family_id AND user_id = v_uid
+    ) THEN
+        RAISE EXCEPTION 'Sem permissão';
+    END IF;
+
+    UPDATE public.family_members
+       SET display_name = v_clean
+     WHERE id = p_member_id;
+
+    IF v_target.role = 'patient' THEN
+        UPDATE public.families
+           SET patient_name = v_clean,
+               updated_at = now()
+         WHERE id = v_target.family_id
+           AND patient_name IS DISTINCT FROM v_clean;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.update_my_display_name(
+    p_family_id UUID,
+    p_display_name TEXT
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_clean TEXT := trim(COALESCE(p_display_name, ''));
+    v_role TEXT;
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'Autenticação necessária';
+    END IF;
+    IF v_clean = '' THEN
+        RAISE EXCEPTION 'Nome inválido';
+    END IF;
+
+    UPDATE public.family_members
+       SET display_name = v_clean
+     WHERE family_id = p_family_id AND user_id = v_uid
+    RETURNING role INTO v_role;
+
+    IF v_role IS NULL THEN
+        RAISE EXCEPTION 'Dispositivo não pertence à família';
+    END IF;
+
+    IF v_role = 'patient' THEN
+        UPDATE public.families
+           SET patient_name = v_clean,
+               updated_at = now()
+         WHERE id = p_family_id
+           AND patient_name IS DISTINCT FROM v_clean;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.set_my_alerts_muted(
+    p_family_id UUID,
+    p_muted BOOLEAN
+)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+    v_updated UUID;
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'Autenticação necessária';
+    END IF;
+
+    UPDATE public.family_members
+       SET alerts_muted = COALESCE(p_muted, false),
+           last_seen_at = now()
+     WHERE family_id = p_family_id AND user_id = v_uid
+    RETURNING id INTO v_updated;
+
+    IF v_updated IS NULL THEN
+        RAISE EXCEPTION 'Dispositivo não pertence à família';
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.sync_patient_name_to_member()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF OLD.patient_name IS DISTINCT FROM NEW.patient_name THEN
+        UPDATE public.family_members
+           SET display_name = NEW.patient_name
+         WHERE family_id = NEW.id
+           AND role = 'patient'
+           AND display_name IS DISTINCT FROM NEW.patient_name;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_sync_patient_name_to_member ON public.families;
+CREATE TRIGGER trg_sync_patient_name_to_member
+    AFTER UPDATE OF patient_name ON public.families
+    FOR EACH ROW EXECUTE FUNCTION public.sync_patient_name_to_member();
 
 -- =============================================================================
 -- 4. VERSIONAMENTO E TRIGGERS DE PUSH (SKIP, PRN, EDIÇÃO REMOTA, PAUSA)
@@ -1160,6 +1315,7 @@ REVOKE ALL ON FUNCTION public.notify_skip_dose() FROM PUBLIC, anon, authenticate
 REVOKE ALL ON FUNCTION public.notify_prn_logged() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.notify_pause_changed() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.guard_dose_log_update() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sync_patient_name_to_member() FROM PUBLIC, anon, authenticated;
 
 -- RPCs do app: acessíveis somente para usuários autenticados (Anonymous Auth)
 REVOKE ALL ON FUNCTION public.create_family(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
@@ -1172,12 +1328,18 @@ REVOKE ALL ON FUNCTION public.create_patient_transfer_code(UUID) FROM PUBLIC, an
 GRANT EXECUTE ON FUNCTION public.create_patient_transfer_code(UUID) TO authenticated;
 REVOKE ALL ON FUNCTION public.claim_patient_transfer(TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.claim_patient_transfer(TEXT, TEXT) TO authenticated;
-REVOKE ALL ON FUNCTION public.heartbeat(UUID, BIGINT, TEXT, TEXT) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.heartbeat(UUID, BIGINT, TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.heartbeat(UUID, BIGINT, TEXT, TEXT, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.heartbeat(UUID, BIGINT, TEXT, TEXT, BOOLEAN) TO authenticated;
 REVOKE ALL ON FUNCTION public.reset_patient_pin(UUID, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reset_patient_pin(UUID, TEXT) TO authenticated;
 REVOKE ALL ON FUNCTION public.revoke_family_member(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.revoke_family_member(UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.rename_family_member(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.rename_family_member(UUID, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.update_my_display_name(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.update_my_display_name(UUID, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.set_my_alerts_muted(UUID, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.set_my_alerts_muted(UUID, BOOLEAN) TO authenticated;
 
 -- Agenda checagem a cada 1 minuto
 SELECT cron.unschedule('hora-do-remedio-delay-check')

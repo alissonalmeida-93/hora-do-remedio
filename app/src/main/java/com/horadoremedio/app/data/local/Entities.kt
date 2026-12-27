@@ -104,7 +104,8 @@ data class FamilyMemberEntity(
     val lastSeenAtUtcMs: Long?,
     val lastSyncedConfigVersion: Long,
     val lastSyncedAtUtcMs: Long?,
-    val fcmTokenPresent: Boolean
+    val fcmTokenPresent: Boolean,
+    val alertsMuted: Boolean = false
 )
 
 @Entity(tableName = "pending_sync_ops")
@@ -254,7 +255,8 @@ fun FamilyMemberEntity.toDomain(): FamilyMember = FamilyMember(
     lastSeenAtUtcMs = lastSeenAtUtcMs,
     lastSyncedConfigVersion = lastSyncedConfigVersion,
     lastSyncedAtUtcMs = lastSyncedAtUtcMs,
-    fcmTokenPresent = fcmTokenPresent
+    fcmTokenPresent = fcmTokenPresent,
+    alertsMuted = alertsMuted
 )
 
 fun FamilyMember.toEntity(): FamilyMemberEntity = FamilyMemberEntity(
@@ -266,5 +268,6 @@ fun FamilyMember.toEntity(): FamilyMemberEntity = FamilyMemberEntity(
     lastSeenAtUtcMs = lastSeenAtUtcMs,
     lastSyncedConfigVersion = lastSyncedConfigVersion,
     lastSyncedAtUtcMs = lastSyncedAtUtcMs,
-    fcmTokenPresent = fcmTokenPresent
+    fcmTokenPresent = fcmTokenPresent,
+    alertsMuted = alertsMuted
 )

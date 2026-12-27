@@ -45,7 +45,8 @@ data class AppUiState(
     val errorMessage: String? = null,
     val generatedPairingCode: PairingCodeResponse? = null,
     val showPairingInOnboarding: Boolean = false,
-    val transferCode: PairingCodeResponse? = null
+    val transferCode: PairingCodeResponse? = null,
+    val currentUserId: String? = null
 )
 
 private data class ExtraUiState(
@@ -140,7 +141,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             errorMessage = extra.errorMessage,
             generatedPairingCode = extra.pairingCode,
             showPairingInOnboarding = extra.showPairingInOnboarding,
-            transferCode = extra.transferCode
+            transferCode = extra.transferCode,
+            currentUserId = repo.currentUserId()
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), AppUiState())
 
@@ -215,9 +217,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveMedication(med: Medication, photoUri: Uri?) {
+    fun saveMedication(med: Medication, photoUri: Uri?, removePhoto: Boolean = false) {
         viewModelScope.launch {
-            repo.saveMedication(med, photoUri)
+            repo.saveMedication(med, photoUri, removePhoto)
         }
     }
 
@@ -298,6 +300,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleTts(enabled: Boolean) {
         viewModelScope.launch { repo.setTtsEnabled(enabled) }
+    }
+
+    fun toggleCaregiverAlertsMuted(muted: Boolean) {
+        viewModelScope.launch { repo.setCaregiverAlertsMuted(muted) }
+    }
+
+    fun updatePatientName(name: String) {
+        viewModelScope.launch { repo.updatePatientName(name) }
+    }
+
+    fun updateMyCaregiverName(name: String) {
+        viewModelScope.launch { repo.updateMyCaregiverName(name) }
+    }
+
+    fun renameFamilyMember(member: FamilyMember, newName: String) {
+        viewModelScope.launch { repo.renameFamilyMember(member, newName) }
     }
 
     fun setSnoozeMinutes(minutes: Int) {
