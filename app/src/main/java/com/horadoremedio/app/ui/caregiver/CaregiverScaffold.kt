@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.horadoremedio.app.BuildConfig
 import com.horadoremedio.app.data.local.StoredSettings
 import com.horadoremedio.app.data.remote.PairingCodeResponse
 import com.horadoremedio.app.domain.AppMode
@@ -36,7 +37,10 @@ import com.horadoremedio.app.domain.Medication
 import com.horadoremedio.app.domain.PausePeriod
 import com.horadoremedio.app.domain.PrnLog
 import com.horadoremedio.app.domain.TimelineSlotItem
+import com.horadoremedio.app.ui.components.AppUpdateCard
 import com.horadoremedio.app.ui.theme.AppColors
+import com.horadoremedio.app.update.UpdateManifest
+import com.horadoremedio.app.update.UpdateUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,6 +57,7 @@ fun CaregiverScaffold(
     nowEpochMs: Long,
     pairingCode: PairingCodeResponse?,
     transferCode: PairingCodeResponse?,
+    updateState: UpdateUiState = UpdateUiState.Idle,
     errorMessage: String? = null,
     onClearError: () -> Unit = {},
     onManualMarkTaken: (TimelineSlotItem) -> Unit,
@@ -79,6 +84,11 @@ fun CaregiverScaffold(
     onSaveCloudConfig: (String, String) -> Unit,
     onTestAlarm5s: () -> Unit,
     onSwitchDemoToPatient: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onStartUpdateDownload: (UpdateManifest) -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onInstallDownloaded: () -> Unit,
+    onDismissUpdateBanner: () -> Unit,
     onUnpair: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -153,6 +163,27 @@ fun CaregiverScaffold(
                     }
                 }
             }
+            val showTopUpdateBanner = selectedTab != 3 && (
+                updateState is UpdateUiState.Available ||
+                    updateState is UpdateUiState.Downloading ||
+                    updateState is UpdateUiState.NeedsInstallPermission ||
+                    updateState is UpdateUiState.ReadyToInstall
+                )
+            if (showTopUpdateBanner) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    AppUpdateCard(
+                        updateState = updateState,
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        compactBanner = true,
+                        onCheckUpdates = onCheckUpdates,
+                        onStartDownload = onStartUpdateDownload,
+                        onOpenInstallPermission = onOpenInstallPermission,
+                        onInstallDownloaded = onInstallDownloaded,
+                        onDismiss = onDismissUpdateBanner
+                    )
+                }
+            }
             Box(modifier = Modifier.weight(1f)) {
                 when (selectedTab) {
                     0 -> CaregiverTodayScreen(
@@ -190,6 +221,7 @@ fun CaregiverScaffold(
                         currentUserId = currentUserId,
                         pairingCode = pairingCode,
                         transferCode = transferCode,
+                        updateState = updateState,
                         onToggleTts = onToggleTts,
                         onToggleCaregiverAlertsMuted = onToggleCaregiverAlertsMuted,
                         onUpdatePatientName = onUpdatePatientName,
@@ -206,6 +238,11 @@ fun CaregiverScaffold(
                         onSaveCloudConfig = onSaveCloudConfig,
                         onTestAlarm5s = onTestAlarm5s,
                         onSwitchDemoToPatient = onSwitchDemoToPatient,
+                        onCheckUpdates = onCheckUpdates,
+                        onStartUpdateDownload = onStartUpdateDownload,
+                        onOpenInstallPermission = onOpenInstallPermission,
+                        onInstallDownloaded = onInstallDownloaded,
+                        onDismissUpdateBanner = onDismissUpdateBanner,
                         onUnpair = onUnpair
                     )
                 }

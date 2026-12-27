@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
                             latestPrnByMedId = latestPrnByMed,
                             nowEpochMs = state.nowEpochMs,
                             pairingCode = state.generatedPairingCode,
+                            updateState = state.updateState,
                             errorMessage = state.errorMessage,
                             onClearError = viewModel::clearError,
                             onLogPrn = { med, note -> viewModel.logPrn(med, note, ActorRole.PATIENT) },
@@ -126,6 +127,11 @@ class MainActivity : ComponentActivity() {
                             },
                             onSwitchDemoToCaregiver = { viewModel.switchDemoRole(true) },
                             onSaveCloudConfig = viewModel::saveCloudConfig,
+                            onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
+                            onStartUpdateDownload = viewModel::downloadAndInstallUpdate,
+                            onOpenInstallPermission = viewModel::openInstallPermissionSettings,
+                            onInstallDownloaded = viewModel::retryLaunchInstall,
+                            onDismissUpdateBanner = viewModel::dismissUpdateBanner,
                             onUnpair = viewModel::unpair
                         )
                     }
@@ -143,6 +149,7 @@ class MainActivity : ComponentActivity() {
                             nowEpochMs = state.nowEpochMs,
                             pairingCode = state.generatedPairingCode,
                             transferCode = state.transferCode,
+                            updateState = state.updateState,
                             errorMessage = state.errorMessage,
                             onClearError = viewModel::clearError,
                             onManualMarkTaken = viewModel::manualMarkTaken,
@@ -179,6 +186,11 @@ class MainActivity : ComponentActivity() {
                                 Toast.makeText(context, "Alarme de teste agendado para daqui a 5 segundos!", Toast.LENGTH_LONG).show()
                             },
                             onSwitchDemoToPatient = { viewModel.switchDemoRole(false) },
+                            onCheckUpdates = { viewModel.checkForUpdates(silent = false) },
+                            onStartUpdateDownload = viewModel::downloadAndInstallUpdate,
+                            onOpenInstallPermission = viewModel::openInstallPermissionSettings,
+                            onInstallDownloaded = viewModel::retryLaunchInstall,
+                            onDismissUpdateBanner = viewModel::dismissUpdateBanner,
                             onUnpair = viewModel::unpair
                         )
                     }

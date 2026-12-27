@@ -44,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,6 +53,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -91,6 +93,8 @@ import com.horadoremedio.app.domain.PrnLog
 import com.horadoremedio.app.domain.ScheduleCalculator
 import com.horadoremedio.app.domain.SkipReason
 import com.horadoremedio.app.ui.theme.AppColors
+import com.horadoremedio.app.update.UpdateManifest
+import com.horadoremedio.app.update.UpdateUiState
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -809,5 +813,174 @@ fun formatLastSeenPt(lastSeenMs: Long?, nowEpochMs: Long): Pair<String, Boolean>
         diffMin < 60 -> "Visto há $diffMin min" to (diffMin <= 45)
         diffMin < 1440 -> "Sem sinal há ${diffMin / 60}h" to false
         else -> "Sem sinal há ${diffMin / 1440}d" to false
+    }
+}
+
+@Composable
+fun AppUpdateCard(
+    updateState: UpdateUiState,
+    currentVersionName: String,
+    currentVersionCode: Int,
+    compactBanner: Boolean = false,
+    onCheckUpdates: () -> Unit,
+    onStartDownload: (UpdateManifest) -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onInstallDownloaded: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val bgColor = when (updateState) {
+        is UpdateUiState.Available,
+        is UpdateUiState.Downloading,
+        is UpdateUiState.ReadyToInstall,
+        is UpdateUiState.NeedsInstallPermission -> AppColors.TealSoft
+        is UpdateUiState.Error -> AppColors.CrimsonSoft
+        is UpdateUiState.UpToDate -> AppColors.EmeraldSoft
+        else -> Color.White
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = bgColor),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(if (compactBanner) 12.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = if (updateState is UpdateUiState.Error) AppColors.CrimsonAlert else AppColors.TealDark
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (compactBanner) "Atualização do aplicativo" else "Atualizações do aplicativo",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (compactBanner) 15.sp else 17.sp,
+                        color = AppColors.Ink
+                    )
+                }
+                if (compactBanner && (updateState is UpdateUiState.Available || updateState is UpdateUiState.Error)) {
+                    TextButton(onClick = onDismiss) { Text("Depois", fontSize = 12.sp) }
+                }
+            }
+
+            if (!compactBanner) {
+                Text(
+                    text = "Versão instalada: v$currentVersionName (código $currentVersionCode)",
+                    fontSize = 13.sp,
+                    color = AppColors.MutedInk
+                )
+            }
+
+            when (updateState) {
+                UpdateUiState.Idle -> {
+                    if (!compactBanner) {
+                        Text(
+                            "Atualiza por cima sem perder nenhum remédio ou histórico.",
+                            fontSize = 13.sp,
+                            color = AppColors.MutedInk
+                        )
+                        OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
+                            Text("Verificar atualizações")
+                        }
+                    }
+                }
+                UpdateUiState.Checking -> {
+                    Text("Verificando no GitHub Releases...", fontSize = 13.sp, color = AppColors.TealDark)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                is UpdateUiState.UpToDate -> {
+                    Text(
+                        "Você já está na versão mais recente (v${updateState.currentVersionName}).",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppColors.EmeraldTaken
+                    )
+                    if (!compactBanner) {
+                        OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
+                            Text("Verificar novamente")
+                        }
+                    }
+                }
+                is UpdateUiState.Available -> {
+                    Text(
+                        "Nova versão disponível: v${updateState.manifest.versionName}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AppColors.TealDark
+                    )
+                    if (updateState.manifest.notes.isNotBlank()) {
+                        Text(updateState.manifest.notes, fontSize = 13.sp, color = AppColors.Ink)
+                    }
+                    Button(
+                        onClick = { onStartDownload(updateState.manifest) },
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.TealPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Atualizar para v${updateState.manifest.versionName}")
+                    }
+                }
+                is UpdateUiState.Downloading -> {
+                    Text(
+                        "Baixando v${updateState.manifest.versionName}... ${updateState.progressPercent}%",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppColors.TealDark
+                    )
+                    LinearProgressIndicator(
+                        progress = { (updateState.progressPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                is UpdateUiState.NeedsInstallPermission -> {
+                    Text(
+                        "Download concluído! Na primeira vez, autorize \"Instalar apps desconhecidos\" para o Hora do Remédio e depois toque em \"Instalar agora\".",
+                        fontSize = 13.sp,
+                        color = AppColors.Ink
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = onOpenInstallPermission, modifier = Modifier.weight(1f)) {
+                            Text("Autorizar")
+                        }
+                        Button(
+                            onClick = onInstallDownloaded,
+                            colors = ButtonDefaults.buttonColors(containerColor = AppColors.TealPrimary),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Instalar agora")
+                        }
+                    }
+                }
+                is UpdateUiState.ReadyToInstall -> {
+                    Text(
+                        "Versão v${updateState.manifest.versionName} pronta para instalar (mantém todos os dados).",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppColors.TealDark
+                    )
+                    Button(
+                        onClick = onInstallDownloaded,
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.EmeraldTaken),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Instalar v${updateState.manifest.versionName} agora")
+                    }
+                }
+                is UpdateUiState.Error -> {
+                    Text(
+                        updateState.message,
+                        fontSize = 13.sp,
+                        color = AppColors.CrimsonAlert
+                    )
+                    OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
+                        Text("Tentar novamente")
+                    }
+                }
+            }
+        }
     }
 }

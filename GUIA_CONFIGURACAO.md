@@ -103,3 +103,23 @@ Para o despertador tocar **sempre** — inclusive com a tela bloqueada, no silen
 
 ## Observação sobre inatividade no Supabase Free Tier
 Projetos gratuitos do Supabase podem pausar após 7 dias **sem chamadas externas via API**. Com o uso diário normal (o celular da paciente envia `heartbeat` a cada alarme e a cada 30 min), o projeto se mantém ativo automaticamente. Se o celular ficar desligado por mais de uma semana seguida, basta reativar o projeto no painel do Supabase com 1 clique.
+
+---
+
+## Parte 7 — Atualizações automáticas dentro do app (GitHub Releases, 100% gratuito)
+
+O aplicativo agora inclui um **verificador e instalador de atualizações interno** conectado às Releases públicas do repositório `alissonalmeida-93/hora-do-remedio`:
+
+1. **Instalação única da versão assinada (`v1.1.0+`):**
+   - Baixe o APK oficial da última Release em [https://github.com/alissonalmeida-93/hora-do-remedio/releases/latest](https://github.com/alissonalmeida-93/hora-do-remedio/releases/latest).
+   - Todos os APKs publicados pelo GitHub Actions usam a **mesma chave de assinatura fixa** (salva em segredos criptografados do repositório). Assim, toda atualização futura instala **por cima**, preservando todos os remédios, fotos e histórico.
+2. **Como atualizar nos celulares depois:**
+   - **Celular do Cuidador:** aparece um aviso no topo quando sai versão nova, ou você pode ir em **Ajustes → Atualizações do aplicativo → Verificar atualizações**.
+   - **Celular do Paciente:** o aviso não atrapalha a tela principal da idosa; o cuidador abre **cadeado (PIN) → Atualizações do aplicativo**.
+   - O app baixa o APK com verificação **HTTPS + SHA-256**. Na primeira vez, o Android pede para autorizar **"Instalar apps desconhecidos"** para o Hora do Remédio; depois é só confirmar **"Atualizar"**.
+3. **Secrets opcionais para builds futuros no GitHub Actions:**
+   - Quando configurar o Firebase e o Supabase, você pode salvar (em *Settings → Secrets and variables → Actions*):
+     - `SUPABASE_URL` e `SUPABASE_ANON_KEY`
+     - `GOOGLE_SERVICES_JSON_BASE64` (conteúdo de `app/google-services.json` codificado em Base64)
+   - Assim, todas as novas versões compiladas pelo GitHub Actions já sairão com nuvem e notificações push embutidas!
+

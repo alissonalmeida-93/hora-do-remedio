@@ -7,3 +7,6 @@
 -keepclasseswithmembers class com.horadoremedio.app.data.remote.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keepclasseswithmembers class com.horadoremedio.app.update.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

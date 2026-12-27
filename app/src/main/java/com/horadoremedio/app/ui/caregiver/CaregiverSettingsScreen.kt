@@ -44,11 +44,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.horadoremedio.app.BuildConfig
 import com.horadoremedio.app.data.local.StoredSettings
 import com.horadoremedio.app.data.remote.PairingCodeResponse
 import com.horadoremedio.app.domain.ActorRole
 import com.horadoremedio.app.domain.AppMode
 import com.horadoremedio.app.domain.FamilyMember
+import com.horadoremedio.app.ui.components.AppUpdateCard
 import com.horadoremedio.app.ui.components.CloudConfigDialog
 import com.horadoremedio.app.ui.components.EditNameDialog
 import com.horadoremedio.app.ui.components.HospitalPauseDialog
@@ -56,6 +58,8 @@ import com.horadoremedio.app.ui.components.PermissionChecklistCard
 import com.horadoremedio.app.ui.components.PinDialog
 import com.horadoremedio.app.ui.components.QrCodeCard
 import com.horadoremedio.app.ui.theme.AppColors
+import com.horadoremedio.app.update.UpdateManifest
+import com.horadoremedio.app.update.UpdateUiState
 
 @kotlin.OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -65,6 +69,7 @@ fun CaregiverSettingsScreen(
     currentUserId: String?,
     pairingCode: PairingCodeResponse?,
     transferCode: PairingCodeResponse?,
+    updateState: UpdateUiState,
     onToggleTts: (Boolean) -> Unit,
     onToggleCaregiverAlertsMuted: (Boolean) -> Unit,
     onUpdatePatientName: (String) -> Unit,
@@ -81,6 +86,11 @@ fun CaregiverSettingsScreen(
     onSaveCloudConfig: (String, String) -> Unit,
     onTestAlarm5s: () -> Unit,
     onSwitchDemoToPatient: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onStartUpdateDownload: (UpdateManifest) -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onInstallDownloaded: () -> Unit,
+    onDismissUpdateBanner: () -> Unit,
     onUnpair: () -> Unit
 ) {
     val isDemo = settings.appMode == AppMode.LOCAL_DEMO
@@ -310,6 +320,18 @@ fun CaregiverSettingsScreen(
                 }
             }
         }
+
+        AppUpdateCard(
+            updateState = updateState,
+            currentVersionName = BuildConfig.VERSION_NAME,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            compactBanner = false,
+            onCheckUpdates = onCheckUpdates,
+            onStartDownload = onStartUpdateDownload,
+            onOpenInstallPermission = onOpenInstallPermission,
+            onInstallDownloaded = onInstallDownloaded,
+            onDismiss = onDismissUpdateBanner
+        )
 
         PermissionChecklistCard(includePatientAlarmPermissions = isDemo)
 

@@ -19,6 +19,9 @@ import com.horadoremedio.app.domain.PrnLog
 import com.horadoremedio.app.domain.ScheduleCalculator
 import com.horadoremedio.app.domain.ScheduleType
 import com.horadoremedio.app.domain.TimelineSlotItem
+import com.horadoremedio.app.update.AppUpdateManager
+import com.horadoremedio.app.update.UpdateManifest
+import com.horadoremedio.app.update.UpdateUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,7 +49,8 @@ data class AppUiState(
     val generatedPairingCode: PairingCodeResponse? = null,
     val showPairingInOnboarding: Boolean = false,
     val transferCode: PairingCodeResponse? = null,
-    val currentUserId: String? = null
+    val currentUserId: String? = null,
+    val updateState: UpdateUiState = UpdateUiState.Idle
 )
 
 private data class ExtraUiState(
@@ -55,13 +59,15 @@ private data class ExtraUiState(
     val errorMessage: String?,
     val pairingCode: PairingCodeResponse?,
     val showPairingInOnboarding: Boolean,
-    val transferCode: PairingCodeResponse?
+    val transferCode: PairingCodeResponse?,
+    val updateState: UpdateUiState
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = (application as HoraDoRemedioApp).medicationRepository
     private val alarmScheduler = AlarmScheduler(application)
+    private val updateManager = AppUpdateManager(application)
 
     private val nowTick = MutableStateFlow(System.currentTimeMillis())
     private val isBusy = MutableStateFlow(false)
@@ -69,9 +75,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val pairingCode = MutableStateFlow<PairingCodeResponse?>(null)
     private val showPairingInOnboarding = MutableStateFlow(false)
     private val transferCode = MutableStateFlow<PairingCodeResponse?>(null)
+    private val updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
 
     private val extraFlow = combine(
-        nowTick, isBusy, errorMessage, pairingCode, showPairingInOnboarding, transferCode
+        nowTick, isBusy, errorMessage, pairingCode, showPairingInOnboarding, transferCode, updateState
     ) { arr ->
         ExtraUiState(
             nowMs = arr[0] as Long,
@@ -79,7 +86,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             errorMessage = arr[2] as String?,
             pairingCode = arr[3] as PairingCodeResponse?,
             showPairingInOnboarding = arr[4] as Boolean,
-            transferCode = arr[5] as PairingCodeResponse?
+            transferCode = arr[5] as PairingCodeResponse?,
+            updateState = arr[6] as UpdateUiState
         )
     }
 
@@ -142,7 +150,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             generatedPairingCode = extra.pairingCode,
             showPairingInOnboarding = extra.showPairingInOnboarding,
             transferCode = extra.transferCode,
-            currentUserId = repo.currentUserId()
+            currentUserId = repo.currentUserId(),
+            updateState = extra.updateState
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), AppUiState())
 
@@ -156,6 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.syncNow()
         }
+        checkForUpdates(silent = true)
     }
 
     fun clearError() {
@@ -354,6 +364,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pairingCode.value = null
         transferCode.value = null
         repo.unpairDevice()
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) {
+                updateState.value = UpdateUiState.Checking
+            }
+            updateManager.checkForUpdate()
+                .onSuccess { manifest ->
+                    updateState.value = when {
+                        manifest != null -> UpdateUiState.Available(manifest)
+                        !silent -> UpdateUiState.UpToDate(com.horadoremedio.app.BuildConfig.VERSION_NAME)
+                        else -> UpdateUiState.Idle
+                    }
+                }
+                .onFailure { err ->
+                    updateState.value = if (!silent) {
+                        UpdateUiState.Error(err.message ?: "Erro ao verificar atualizações.")
+                    } else {
+                        UpdateUiState.Idle
+                    }
+                }
+        }
+    }
+
+    fun downloadAndInstallUpdate(manifest: UpdateManifest) {
+        viewModelScope.launch {
+            updateState.value = UpdateUiState.Downloading(manifest, 0)
+            updateManager.downloadApk(manifest) { pct ->
+                updateState.value = UpdateUiState.Downloading(manifest, pct)
+            }.onSuccess { file ->
+                if (updateManager.canInstallPackages()) {
+                    updateState.value = UpdateUiState.ReadyToInstall(manifest, file)
+                    runCatching { updateManager.launchInstaller(file) }
+                } else {
+                    updateState.value = UpdateUiState.NeedsInstallPermission(manifest, file)
+                }
+            }.onFailure { err ->
+                updateState.value = UpdateUiState.Error(err.message ?: "Erro ao baixar atualização.")
+            }
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        runCatching {
+            getApplication<Application>().startActivity(updateManager.buildInstallPermissionIntent())
+        }
+    }
+
+    fun retryLaunchInstall() {
+        val current = updateState.value
+        val (manifest, file) = when (current) {
+            is UpdateUiState.ReadyToInstall -> current.manifest to current.apkFile
+            is UpdateUiState.NeedsInstallPermission -> current.manifest to current.apkFile
+            else -> return
+        }
+        if (updateManager.canInstallPackages()) {
+            updateState.value = UpdateUiState.ReadyToInstall(manifest, file)
+            runCatching { updateManager.launchInstaller(file) }
+        } else {
+            openInstallPermissionSettings()
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        updateState.value = UpdateUiState.Idle
     }
 
     private fun runBusy(block: suspend () -> Unit) {

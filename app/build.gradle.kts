@@ -14,6 +14,20 @@ val localProps = Properties().apply {
 }
 val supabaseUrl = (localProps.getProperty("SUPABASE_URL") ?: System.getenv("SUPABASE_URL") ?: "").trim()
 val supabaseAnonKey = (localProps.getProperty("SUPABASE_ANON_KEY") ?: System.getenv("SUPABASE_ANON_KEY") ?: "").trim()
+val githubUpdateRepo = (localProps.getProperty("GITHUB_UPDATE_REPO") ?: System.getenv("GITHUB_UPDATE_REPO") ?: "alissonalmeida-93/hora-do-remedio").trim()
+
+val appVersionCode = (project.findProperty("appVersionCode")?.toString()
+    ?: System.getenv("APP_VERSION_CODE")
+    ?: "2").trim().toIntOrNull() ?: 2
+val appVersionName = (project.findProperty("appVersionName")?.toString()
+    ?: System.getenv("APP_VERSION_NAME")
+    ?: "1.1.0").trim().ifBlank { "1.1.0" }
+
+val releaseKeystorePath = (System.getenv("KEYSTORE_FILE") ?: localProps.getProperty("KEYSTORE_FILE") ?: "").trim()
+val releaseKeystorePassword = System.getenv("KEYSTORE_PASSWORD") ?: localProps.getProperty("KEYSTORE_PASSWORD") ?: ""
+val releaseKeyAlias = System.getenv("KEY_ALIAS") ?: localProps.getProperty("KEY_ALIAS") ?: ""
+val releaseKeyPassword = System.getenv("KEY_PASSWORD") ?: localProps.getProperty("KEY_PASSWORD") ?: ""
+val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotBlank() }?.let { file(it) }?.takeIf { it.exists() }
 
 fun escapeForBuildConfig(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")
@@ -26,8 +40,8 @@ android {
         applicationId = "com.horadoremedio.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -36,11 +50,28 @@ android {
 
         buildConfigField("String", "SUPABASE_URL", "\"${escapeForBuildConfig(supabaseUrl)}\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${escapeForBuildConfig(supabaseAnonKey)}\"")
+        buildConfigField("String", "GITHUB_UPDATE_REPO", "\"${escapeForBuildConfig(githubUpdateRepo)}\"")
+    }
+
+    signingConfigs {
+        if (releaseKeystoreFile != null && releaseKeystorePassword.isNotBlank() && releaseKeyAlias.isNotBlank()) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword.ifBlank { releaseKeystorePassword }
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = if (releaseKeystoreFile != null && releaseKeystorePassword.isNotBlank() && releaseKeyAlias.isNotBlank()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

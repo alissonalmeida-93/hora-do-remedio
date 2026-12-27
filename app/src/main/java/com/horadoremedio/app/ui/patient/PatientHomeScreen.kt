@@ -60,6 +60,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.horadoremedio.app.BuildConfig
 import com.horadoremedio.app.data.local.PinHasher
 import com.horadoremedio.app.data.local.StoredSettings
 import com.horadoremedio.app.data.remote.PairingCodeResponse
@@ -69,6 +70,7 @@ import com.horadoremedio.app.domain.PrnLog
 import com.horadoremedio.app.domain.ScheduleCalculator
 import com.horadoremedio.app.domain.TimelineSlotDisplayStatus
 import com.horadoremedio.app.domain.TimelineSlotItem
+import com.horadoremedio.app.ui.components.AppUpdateCard
 import com.horadoremedio.app.ui.components.CloudConfigDialog
 import com.horadoremedio.app.ui.components.EditNameDialog
 import com.horadoremedio.app.ui.components.HospitalPauseDialog
@@ -79,6 +81,8 @@ import com.horadoremedio.app.ui.components.PrnLogDialog
 import com.horadoremedio.app.ui.components.QrCodeCard
 import com.horadoremedio.app.ui.components.formatRelativeMinutesPt
 import com.horadoremedio.app.ui.theme.AppColors
+import com.horadoremedio.app.update.UpdateManifest
+import com.horadoremedio.app.update.UpdateUiState
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -92,6 +96,7 @@ fun PatientHomeScreen(
     latestPrnByMedId: Map<String, PrnLog>,
     nowEpochMs: Long,
     pairingCode: PairingCodeResponse?,
+    updateState: UpdateUiState = UpdateUiState.Idle,
     errorMessage: String? = null,
     onClearError: () -> Unit = {},
     onLogPrn: (Medication, String?) -> Unit,
@@ -104,6 +109,11 @@ fun PatientHomeScreen(
     onTestAlarm5s: () -> Unit,
     onSwitchDemoToCaregiver: () -> Unit,
     onSaveCloudConfig: (String, String) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onStartUpdateDownload: (UpdateManifest) -> Unit,
+    onOpenInstallPermission: () -> Unit,
+    onInstallDownloaded: () -> Unit,
+    onDismissUpdateBanner: () -> Unit,
     onUnpair: () -> Unit
 ) {
     val isDemo = settings.appMode == AppMode.LOCAL_DEMO
@@ -431,6 +441,18 @@ fun PatientHomeScreen(
                             QrCodeCard(code = it.code, qrPayload = it.qrToken.ifBlank { it.code }, expiresLabel = "Válido por 15 min")
                         }
                     }
+
+                    AppUpdateCard(
+                        updateState = updateState,
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        compactBanner = false,
+                        onCheckUpdates = onCheckUpdates,
+                        onStartDownload = onStartUpdateDownload,
+                        onOpenInstallPermission = onOpenInstallPermission,
+                        onInstallDownloaded = onInstallDownloaded,
+                        onDismiss = onDismissUpdateBanner
+                    )
 
                     PermissionChecklistCard(includePatientAlarmPermissions = true)
 
