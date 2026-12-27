@@ -36,8 +36,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.LocalHospital
@@ -573,6 +575,7 @@ fun PrnLogDialog(
 ) {
     var selectedMed by remember { mutableStateOf(prnMedications.firstOrNull()) }
     var note by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
     val zoneId = remember(timezone) { runCatching { ZoneId.of(timezone) }.getOrDefault(ZoneId.systemDefault()) }
     val fmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val dateFmt = remember { DateTimeFormatter.ofPattern("dd/MM 'às' HH:mm") }
@@ -584,7 +587,10 @@ fun PrnLogDialog(
             if (prnMedications.isEmpty()) {
                 Text("Nenhum remédio \"se necessário\" cadastrado ainda. O cuidador pode adicionar na aba Remédios.")
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     prnMedications.forEach { med ->
                         val chosen = selectedMed?.id == med.id
                         Row(
@@ -642,8 +648,11 @@ fun PrnLogDialog(
                         HoldToConfirmButton(
                             label = "REGISTRAR DOSE",
                             onConfirmed = {
-                                onConfirmTake(med, note.takeIf { it.isNotBlank() })
-                                onDismiss()
+                                if (!submitted) {
+                                    submitted = true
+                                    onConfirmTake(med, note.takeIf { it.isNotBlank() })
+                                    onDismiss()
+                                }
                             }
                         )
                     }

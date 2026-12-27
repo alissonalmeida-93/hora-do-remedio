@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.horadoremedio.app.data.local.StoredSettings
 import com.horadoremedio.app.data.remote.PairingCodeResponse
 import com.horadoremedio.app.domain.AppMode
@@ -43,6 +44,7 @@ fun CaregiverScaffold(
     settings: StoredSettings,
     members: List<FamilyMember>,
     medications: List<Medication>,
+    allMedications: List<Medication>,
     doseLogs: List<DoseLog>,
     todayTimeline: List<TimelineSlotItem>,
     todayPrnLogs: List<PrnLog>,
@@ -50,6 +52,8 @@ fun CaregiverScaffold(
     nowEpochMs: Long,
     pairingCode: PairingCodeResponse?,
     transferCode: PairingCodeResponse?,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {},
     onManualMarkTaken: (TimelineSlotItem) -> Unit,
     onManualSkip: (TimelineSlotItem, String?) -> Unit,
     onManualUndo: (TimelineSlotItem) -> Unit,
@@ -129,55 +133,72 @@ fun CaregiverScaffold(
             }
         }
     ) { padding ->
-        Box(modifier = Modifier.padding(padding)) {
-            when (selectedTab) {
-                0 -> CaregiverTodayScreen(
-                    settings = settings,
-                    members = members,
-                    timeline = todayTimeline,
-                    todayPrnLogs = todayPrnLogs,
-                    nowEpochMs = nowEpochMs,
-                    onManualMarkTaken = onManualMarkTaken,
-                    onManualSkip = onManualSkip,
-                    onManualUndo = onManualUndo,
-                    onActivatePause = onActivatePause,
-                    onResumePause = onResumePause,
-                    onRefreshSync = onRefreshSync
-                )
-                1 -> CaregiverCalendarScreen(
-                    settings = settings,
-                    medications = medications,
-                    doseLogs = doseLogs,
-                    pausePeriods = pausePeriods,
-                    nowEpochMs = nowEpochMs
-                )
-                2 -> CaregiverMedicationsScreen(
-                    familyId = settings.familyId.ifBlank { "demo-family" },
-                    medications = medications,
-                    onSaveMedication = onSaveMedication,
-                    onToggleActive = onToggleMedicationActive,
-                    onArchiveMedication = onArchiveMedication,
-                    onImportInitialPreset = onImportInitialPreset
-                )
-                else -> CaregiverSettingsScreen(
-                    settings = settings,
-                    members = members,
-                    pairingCode = pairingCode,
-                    transferCode = transferCode,
-                    onToggleTts = onToggleTts,
-                    onSetSnoozeMinutes = onSetSnoozeMinutes,
-                    onSetDelayToleranceMinutes = onSetDelayToleranceMinutes,
-                    onActivatePause = onActivatePause,
-                    onResumePause = onResumePause,
-                    onResetPatientPin = onResetPatientPin,
-                    onGeneratePairingCode = onGeneratePairingCode,
-                    onGenerateTransferCode = onGenerateTransferCode,
-                    onRevokeMember = onRevokeMember,
-                    onSaveCloudConfig = onSaveCloudConfig,
-                    onTestAlarm5s = onTestAlarm5s,
-                    onSwitchDemoToPatient = onSwitchDemoToPatient,
-                    onUnpair = onUnpair
-                )
+        androidx.compose.foundation.layout.Column(modifier = Modifier.padding(padding)) {
+            if (!errorMessage.isNullOrBlank()) {
+                androidx.compose.material3.Card(
+                    colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = AppColors.CrimsonSoft),
+                    modifier = androidx.compose.ui.Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    androidx.compose.foundation.layout.Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Text(errorMessage, color = AppColors.CrimsonAlert, modifier = Modifier.weight(1f))
+                        androidx.compose.material3.TextButton(onClick = onClearError) { Text("OK") }
+                    }
+                }
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                when (selectedTab) {
+                    0 -> CaregiverTodayScreen(
+                        settings = settings,
+                        members = members,
+                        timeline = todayTimeline,
+                        todayPrnLogs = todayPrnLogs,
+                        nowEpochMs = nowEpochMs,
+                        onManualMarkTaken = onManualMarkTaken,
+                        onManualSkip = onManualSkip,
+                        onManualUndo = onManualUndo,
+                        onActivatePause = onActivatePause,
+                        onResumePause = onResumePause,
+                        onRefreshSync = onRefreshSync
+                    )
+                    1 -> CaregiverCalendarScreen(
+                        settings = settings,
+                        medications = allMedications,
+                        doseLogs = doseLogs,
+                        pausePeriods = pausePeriods,
+                        nowEpochMs = nowEpochMs
+                    )
+                    2 -> CaregiverMedicationsScreen(
+                        familyId = settings.familyId.ifBlank { "demo-family" },
+                        timezone = settings.timezone,
+                        medications = medications,
+                        onSaveMedication = onSaveMedication,
+                        onToggleActive = onToggleMedicationActive,
+                        onArchiveMedication = onArchiveMedication,
+                        onImportInitialPreset = onImportInitialPreset
+                    )
+                    else -> CaregiverSettingsScreen(
+                        settings = settings,
+                        members = members,
+                        pairingCode = pairingCode,
+                        transferCode = transferCode,
+                        onToggleTts = onToggleTts,
+                        onSetSnoozeMinutes = onSetSnoozeMinutes,
+                        onSetDelayToleranceMinutes = onSetDelayToleranceMinutes,
+                        onActivatePause = onActivatePause,
+                        onResumePause = onResumePause,
+                        onResetPatientPin = onResetPatientPin,
+                        onGeneratePairingCode = onGeneratePairingCode,
+                        onGenerateTransferCode = onGenerateTransferCode,
+                        onRevokeMember = onRevokeMember,
+                        onSaveCloudConfig = onSaveCloudConfig,
+                        onTestAlarm5s = onTestAlarm5s,
+                        onSwitchDemoToPatient = onSwitchDemoToPatient,
+                        onUnpair = onUnpair
+                    )
+                }
             }
         }
     }

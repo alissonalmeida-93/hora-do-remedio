@@ -262,6 +262,74 @@ object ScheduleCalculator {
         }
     }
 
+    /**
+     * Builds a historical clinical-day timeline preserving medications that were archived AFTER
+     * clinicalDate as well as any recorded doseLogs using their immutable snapshots.
+     */
+    fun buildHistoricalTimelineItems(
+        allMedications: List<Medication>,
+        logs: List<DoseLog>,
+        clinicalDate: LocalDate,
+        zoneId: ZoneId,
+        pausePeriods: List<PausePeriod>,
+        defaultDelayMinutes: Int,
+        nowEpochMs: Long,
+        dayStartHour: Int = DEFAULT_DAY_START_HOUR
+    ): List<TimelineSlotItem> {
+        val cutoff = LocalTime.of(dayStartHour, 0)
+        val dayEndMs = ZonedDateTime.of(clinicalDate.plusDays(1), cutoff, zoneId).toInstant().toEpochMilli()
+        val dayStartMs = ZonedDateTime.of(clinicalDate, cutoff, zoneId).toInstant().toEpochMilli()
+
+        // Include meds not yet archived during this clinical day
+        val eligibleMeds = allMedications.filter { med ->
+            med.archivedAtUtcMs == null || med.archivedAtUtcMs >= dayStartMs
+        }.map { med ->
+            // Temporarily clear archivedAtUtcMs/isActive if it was active on this historical day
+            if (med.archivedAtUtcMs != null && med.archivedAtUtcMs >= dayStartMs) med.copy(archivedAtUtcMs = null, isActive = true)
+            else med
+        }
+        val activeSlots = slotsForClinicalDay(eligibleMeds, clinicalDate, zoneId, dayStartHour)
+        val slotKeys = activeSlots.map { it.naturalKey }.toMutableSet()
+
+        val logsInDay = logs.filter { log ->
+            val zdt = Instant.ofEpochMilli(log.scheduledAtUtcMs).atZone(zoneId)
+            clinicalDayFor(zdt, dayStartHour) == clinicalDate
+        }
+        val medsById = allMedications.associateBy { it.id }
+        val extraSlots = logsInDay.mapNotNull { log ->
+            val key = "${log.medicationId}|${log.scheduledLocalDate}|${formatLocalTime(log.scheduledLocalTime)}"
+            if (!slotKeys.add(key)) return@mapNotNull null
+            val fallbackMed = medsById[log.medicationId] ?: Medication(
+                id = log.medicationId,
+                familyId = log.familyId,
+                name = log.medicationNameSnapshot.ifBlank { "Medicamento" },
+                dosageDisplay = log.dosageSnapshot,
+                startDate = log.scheduledLocalDate
+            )
+            ScheduledDoseSlot(
+                medication = fallbackMed.copy(
+                    name = log.medicationNameSnapshot.ifBlank { fallbackMed.name },
+                    dosageDisplay = log.dosageSnapshot.ifBlank { fallbackMed.dosageDisplay }
+                ),
+                scheduledLocalDate = log.scheduledLocalDate,
+                scheduledLocalTime = log.scheduledLocalTime,
+                scheduledAtUtcMs = log.scheduledAtUtcMs,
+                isEarlyMorningNextDay = log.scheduledLocalTime.isBefore(cutoff)
+            )
+        }
+
+        val combined = (activeSlots + extraSlots).sortedWith(
+            compareBy<ScheduledDoseSlot> { it.scheduledAtUtcMs }.thenBy { it.medication.name }
+        )
+        return buildTimelineItems(
+            slots = combined,
+            logs = logs,
+            pausePeriods = pausePeriods,
+            defaultDelayMinutes = defaultDelayMinutes,
+            nowEpochMs = minOf(nowEpochMs, dayEndMs).takeIf { clinicalDate.isBefore(clinicalDayFor(Instant.ofEpochMilli(nowEpochMs).atZone(zoneId), dayStartHour)) } ?: nowEpochMs
+        )
+    }
+
     fun summarizeDay(items: List<TimelineSlotItem>): DaySummaryStatus {
         if (items.isEmpty()) return DaySummaryStatus.NONE
         val onlyPaused = items.all { it.displayStatus == TimelineSlotDisplayStatus.PAUSED_HOSPITAL }

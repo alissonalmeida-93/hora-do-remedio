@@ -91,6 +91,8 @@ fun PatientHomeScreen(
     latestPrnByMedId: Map<String, PrnLog>,
     nowEpochMs: Long,
     pairingCode: PairingCodeResponse?,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {},
     onLogPrn: (Medication, String?) -> Unit,
     onToggleTts: (Boolean) -> Unit,
     onSetSnoozeMinutes: (Int) -> Unit,
@@ -103,6 +105,7 @@ fun PatientHomeScreen(
     onUnpair: () -> Unit
 ) {
     val isDemo = settings.appMode == AppMode.LOCAL_DEMO
+    val isPaused = settings.isEffectivelyPaused(nowEpochMs)
     var showPinPrompt by remember { mutableStateOf(false) }
     var pinError by remember { mutableStateOf<String?>(null) }
     var showSettingsDialog by remember { mutableStateOf(false) }
@@ -110,8 +113,8 @@ fun PatientHomeScreen(
     var showPauseDialog by remember { mutableStateOf(false) }
     var showCloudDialog by remember { mutableStateOf(false) }
 
-    val nextPending = remember(timeline, settings.isPaused) {
-        if (settings.isPaused) null
+    val nextPending = remember(timeline, isPaused) {
+        if (isPaused) null
         else timeline.firstOrNull {
             it.displayStatus == TimelineSlotDisplayStatus.PENDING ||
                 it.displayStatus == TimelineSlotDisplayStatus.SNOOZED ||
@@ -182,6 +185,17 @@ fun PatientHomeScreen(
         ) {
             item { Spacer(Modifier.height(4.dp)) }
 
+            if (!errorMessage.isNullOrBlank()) {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = AppColors.CrimsonSoft), modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(errorMessage, color = AppColors.CrimsonAlert, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                            TextButton(onClick = onClearError) { Text("OK") }
+                        }
+                    }
+                }
+            }
+
             if (isDemo) {
                 item {
                     Card(
@@ -215,7 +229,7 @@ fun PatientHomeScreen(
                 }
             }
 
-            if (settings.isPaused) {
+            if (isPaused) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = AppColors.HospitalSoft),

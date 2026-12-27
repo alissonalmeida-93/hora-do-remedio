@@ -84,4 +84,35 @@ class SupabaseAuthClientTest {
         assertEquals(listOf("new-access-token", "new-access-token", "new-access-token", "new-access-token", "new-access-token"), results)
         assertEquals("new-refresh-token", tokenStore.getSession()?.refreshToken)
     }
+
+    @Test
+    fun transientRefreshFailure_preservesExistingSessionAndDoesNotSignupAnonymously() = runTest {
+        val expiredSession = AuthSession(
+            accessToken = "old-access",
+            refreshToken = "keep-this-refresh",
+            userId = "original-uid",
+            expiresAtEpochSec = Instant.now().epochSecond - 30
+        )
+        val tokenStore = InMemoryTokenStore(expiredSession)
+        val client = SupabaseAuthClient(
+            httpClient = OkHttpClient(),
+            tokenStore = tokenStore,
+            baseUrlProvider = { server.url("/").toString().trimEnd('/') },
+            anonKeyProvider = { "test-anon-key" }
+        )
+
+        server.enqueue(MockResponse().setResponseCode(503).setBody("Service Unavailable"))
+
+        var threw = false
+        try {
+            client.ensureValidAccessToken()
+        } catch (_: Exception) {
+            threw = true
+        }
+
+        assertEquals(true, threw)
+        assertEquals(1, server.requestCount)
+        assertEquals("original-uid", tokenStore.getSession()?.userId)
+        assertEquals("keep-this-refresh", tokenStore.getSession()?.refreshToken)
+    }
 }

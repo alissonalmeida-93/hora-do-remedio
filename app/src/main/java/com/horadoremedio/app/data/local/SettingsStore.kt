@@ -54,6 +54,9 @@ data class StoredSettings(
     val isCloudConfigured: Boolean
         get() = effectiveSupabaseUrl.isNotBlank() && effectiveSupabaseAnonKey.isNotBlank()
 
+    fun isEffectivelyPaused(nowMs: Long = System.currentTimeMillis()): Boolean =
+        isPaused && (pausedUntilUtcMs == null || nowMs < pausedUntilUtcMs)
+
     fun toFamilyConfig(): FamilyConfig = FamilyConfig(
         familyId = familyId.ifBlank { "demo-family" },
         familyName = familyName,

@@ -88,7 +88,8 @@ class MedicationRepository(
         authClient = authClient,
         baseUrlProvider = { cachedUrl },
         anonKeyProvider = { cachedAnonKey },
-        scope = scope
+        scope = scope,
+        ensureConfig = { refreshCachedCloudConfig() }
     )
 
     @Volatile private var cachedUrl: String = ""
@@ -337,6 +338,15 @@ class MedicationRepository(
         db.medicationDao().upsert(finalMed.toEntity())
 
         if (!isDemo && s.isCloudConfigured) {
+            if (pickedPhotoUri != null && storageKey != null) {
+                db.pendingSyncOpDao().enqueue(
+                    PendingSyncOpEntity(
+                        opType = OP_UPLOAD_PHOTO,
+                        entityId = finalMed.id,
+                        payloadJson = storageKey
+                    )
+                )
+            }
             val dto = MedicationDto.fromDomain(finalMed)
             db.pendingSyncOpDao().enqueue(
                 PendingSyncOpEntity(
@@ -345,13 +355,7 @@ class MedicationRepository(
                     payloadJson = json.encodeToString(MedicationDto.serializer(), dto)
                 )
             )
-            scope.launch {
-                if (pickedPhotoUri != null && storageKey != null) {
-                    val bytes = photoStore.readBytes(finalMed.id)
-                    if (bytes != null) runCatching { apiClient.uploadMedicationPhoto(storageKey, bytes) }
-                }
-                runCatching { syncNow() }
-            }
+            scope.launch { runCatching { syncNow() } }
         }
         rescheduleLocalAlarms()
     }
@@ -362,10 +366,11 @@ class MedicationRepository(
 
     suspend fun archiveMedication(medicationId: String) {
         val (db, isDemo) = dbForCurrentMode()
+        val s = settingsStore.getSnapshot()
         val existing = db.medicationDao().getById(medicationId)?.toDomain() ?: return
         val now = System.currentTimeMillis()
         db.medicationDao().softDelete(medicationId, now)
-        if (!isDemo) {
+        if (!isDemo && s.isCloudConfigured) {
             val archived = existing.copy(isActive = false, archivedAtUtcMs = now, updatedAtUtcMs = now)
             db.pendingSyncOpDao().enqueue(
                 PendingSyncOpEntity(
@@ -508,12 +513,14 @@ class MedicationRepository(
         val cleanReason = reason?.trim()?.takeIf { it.isNotEmpty() } ?: "Internação / Hospital"
         val familyId = s.familyId.ifBlank { "demo-family" }
 
+        // Keep endedAtUtcMs = null while pause is active so early manual resume closes it cleanly;
+        // scheduled auto-resume timestamp is tracked via pausedUntilUtcMs on families/settings.
         val period = PausePeriod(
             id = UUID.randomUUID().toString(),
             familyId = familyId,
             reason = cleanReason,
             startedAtUtcMs = now,
-            endedAtUtcMs = pausedUntilUtcMs,
+            endedAtUtcMs = null,
             createdByUserId = authClient.currentUserId()
         )
         db.pausePeriodDao().upsert(period.toEntity())
@@ -525,7 +532,6 @@ class MedicationRepository(
                 pausedUntilUtcMs = pausedUntilUtcMs
             )
         }
-        alarmScheduler.cancelAllAlarms()
         onDismissActiveAlarm()
 
         if (!isDemo && s.isCloudConfigured) {
@@ -536,18 +542,17 @@ class MedicationRepository(
                     payloadJson = json.encodeToString(PausePeriodDto.serializer(), PausePeriodDto.fromDomain(period))
                 )
             )
-            scope.launch {
-                runCatching {
-                    apiClient.patchFamilySettings(
-                        familyId = familyId,
-                        isPaused = true,
-                        pauseReason = cleanReason,
-                        pausedAtUtc = formatIsoMs(now),
-                        pausedUntilUtc = pausedUntilUtcMs?.let(::formatIsoMs)
-                    )
-                }
-                runCatching { flushOutbox() }
-            }
+            enqueueFamilyPatch(
+                db = db,
+                familyId = familyId,
+                patch = FamilyPatchPayload(
+                    isPaused = true,
+                    pauseReason = cleanReason,
+                    pausedAtUtc = formatIsoMs(now),
+                    pausedUntilUtc = pausedUntilUtcMs?.let(::formatIsoMs)
+                )
+            )
+            scope.launch { runCatching { flushOutbox() } }
         }
         rescheduleLocalAlarms()
     }
@@ -556,7 +561,7 @@ class MedicationRepository(
         val now = System.currentTimeMillis()
         val (db, isDemo) = dbForCurrentMode()
         val s = settingsStore.getSnapshot()
-        val open = db.pausePeriodDao().getActivePause()?.toDomain()
+        val openPeriods = db.pausePeriodDao().getOpenOrFuturePauses(now).map { it.toDomain() }
         db.pausePeriodDao().closeOpenPauses(now)
         settingsStore.update {
             it.copy(
@@ -567,7 +572,7 @@ class MedicationRepository(
             )
         }
         if (!isDemo && s.isCloudConfigured) {
-            if (open != null) {
+            openPeriods.forEach { open ->
                 val closed = open.copy(endedAtUtcMs = now)
                 db.pendingSyncOpDao().enqueue(
                     PendingSyncOpEntity(
@@ -577,43 +582,45 @@ class MedicationRepository(
                     )
                 )
             }
-            scope.launch {
-                runCatching {
-                    apiClient.patchFamilySettings(
-                        familyId = s.familyId,
-                        isPaused = false,
-                        clearPauseFields = true
-                    )
-                }
-                runCatching { flushOutbox() }
-            }
+            enqueueFamilyPatch(
+                db = db,
+                familyId = s.familyId,
+                patch = FamilyPatchPayload(isPaused = false, clearPauseFields = true)
+            )
+            scope.launch { runCatching { flushOutbox() } }
         }
         rescheduleLocalAlarms()
     }
 
     suspend fun setTtsEnabled(enabled: Boolean) {
+        val (db, isDemo) = dbForCurrentMode()
         val s = settingsStore.getSnapshot()
         settingsStore.update { it.copy(ttsEnabled = enabled) }
-        if (s.appMode != AppMode.LOCAL_DEMO && s.isCloudConfigured && s.familyId.isNotBlank()) {
-            scope.launch { runCatching { apiClient.patchFamilySettings(s.familyId, ttsEnabled = enabled) } }
+        if (!isDemo && s.isCloudConfigured && s.familyId.isNotBlank()) {
+            enqueueFamilyPatch(db, s.familyId, FamilyPatchPayload(ttsEnabled = enabled))
+            scope.launch { runCatching { flushOutbox() } }
         }
     }
 
     suspend fun setSnoozeMinutes(minutes: Int) {
         val valid = minutes.coerceIn(5, 30)
+        val (db, isDemo) = dbForCurrentMode()
         val s = settingsStore.getSnapshot()
         settingsStore.update { it.copy(snoozeMinutes = valid) }
-        if (s.appMode != AppMode.LOCAL_DEMO && s.isCloudConfigured && s.familyId.isNotBlank()) {
-            scope.launch { runCatching { apiClient.patchFamilySettings(s.familyId, snoozeMinutes = valid) } }
+        if (!isDemo && s.isCloudConfigured && s.familyId.isNotBlank()) {
+            enqueueFamilyPatch(db, s.familyId, FamilyPatchPayload(snoozeMinutes = valid))
+            scope.launch { runCatching { flushOutbox() } }
         }
     }
 
     suspend fun setDefaultDelayMinutes(minutes: Int) {
         val valid = minutes.coerceIn(5, 120)
+        val (db, isDemo) = dbForCurrentMode()
         val s = settingsStore.getSnapshot()
         settingsStore.update { it.copy(defaultDelayMinutes = valid) }
-        if (s.appMode != AppMode.LOCAL_DEMO && s.isCloudConfigured && s.familyId.isNotBlank()) {
-            scope.launch { runCatching { apiClient.patchFamilySettings(s.familyId, defaultDelayMinutes = valid) } }
+        if (!isDemo && s.isCloudConfigured && s.familyId.isNotBlank()) {
+            enqueueFamilyPatch(db, s.familyId, FamilyPatchPayload(defaultDelayMinutes = valid))
+            scope.launch { runCatching { flushOutbox() } }
         }
     }
 
@@ -621,18 +628,20 @@ class MedicationRepository(
         require(newPin.length == 4 && newPin.all { it.isDigit() }) { "O PIN deve ter 4 dígitos." }
         val hash = PinHasher.hash(newPin)
         val s = settingsStore.getSnapshot()
-        settingsStore.update { it.copy(pinHash = hash) }
         if (s.appMode != AppMode.LOCAL_DEMO && s.isCloudConfigured && s.familyId.isNotBlank()) {
             refreshCachedCloudConfig()
             apiClient.resetPatientPin(s.familyId, hash)
         }
+        settingsStore.update { it.copy(pinHash = hash) }
     }
 
     suspend fun updateTimezone(tz: String) {
+        val (db, isDemo) = dbForCurrentMode()
         val s = settingsStore.getSnapshot()
         settingsStore.update { it.copy(timezone = tz) }
-        if (s.appMode == AppMode.PATIENT && s.isCloudConfigured && s.familyId.isNotBlank()) {
-            runCatching { apiClient.patchFamilySettings(s.familyId, timezone = tz) }
+        if (!isDemo && s.appMode == AppMode.PATIENT && s.isCloudConfigured && s.familyId.isNotBlank()) {
+            enqueueFamilyPatch(db, s.familyId, FamilyPatchPayload(timezone = tz))
+            scope.launch { runCatching { flushOutbox() } }
         }
         rescheduleLocalAlarms()
     }
@@ -652,26 +661,43 @@ class MedicationRepository(
     }
 
     suspend fun rescheduleLocalAlarms() {
-        val s = settingsStore.getSnapshot()
+        var s = settingsStore.getSnapshot()
         if (s.appMode == AppMode.CAREGIVER || s.appMode == AppMode.UNSET) {
             alarmScheduler.cancelAllAlarms()
             return
         }
         val (db, _) = dbForCurrentMode()
+        val nowMs = System.currentTimeMillis()
+
+        // Auto-resume timed Hospital Pause locally once pausedUntilUtcMs passes
+        if (s.isPaused && s.pausedUntilUtcMs != null && nowMs >= s.pausedUntilUtcMs!!) {
+            val endAt = s.pausedUntilUtcMs!!
+            db.pausePeriodDao().closeOpenPauses(endAt)
+            settingsStore.update {
+                it.copy(isPaused = false, pauseReason = null, pausedAtUtcMs = null, pausedUntilUtcMs = null)
+            }
+            s = settingsStore.getSnapshot()
+        }
+
         val meds = db.medicationDao().getAllOnce().map { it.toDomain() }
         val logs = db.doseLogDao().getAllOnce().map { it.toDomain() }
         val pauses = db.pausePeriodDao().getAllOnce().map { it.toDomain() }
         val zoneId = runCatching { ZoneId.of(s.timezone) }.getOrDefault(ZoneId.systemDefault())
+        val isIndefinitePause = s.isPaused && s.pausedUntilUtcMs == null
         val next = ScheduleCalculator.findNextAlarmEpochMs(
             medications = meds,
             logs = logs,
             pausePeriods = pauses,
             isPaused = s.isPaused,
             pausedUntilUtcMs = s.pausedUntilUtcMs,
-            nowEpochMs = System.currentTimeMillis(),
+            nowEpochMs = nowMs,
             zoneId = zoneId
         )
-        alarmScheduler.scheduleNextAlarm(next, s.isPaused)
+        alarmScheduler.scheduleNextAlarm(
+            nextTriggerEpochMs = next,
+            isPaused = s.isEffectivelyPaused(nowMs),
+            isIndefinitePause = isIndefinitePause
+        )
     }
 
     suspend fun syncNow() = syncMutex.withLock {
@@ -681,8 +707,10 @@ class MedicationRepository(
         if (!s.isCloudConfigured || s.familyId.isBlank()) return@withLock
 
         val db = DatabaseProvider.getDatabase(context, isDemo = false)
-        flushOutboxInternal(db)
+        val nowMs = System.currentTimeMillis()
 
+        // 1. PULL remote state FIRST so queued offline ops reconcile against server truth
+        //    before flushing (prevents stale offline SNOOZED overwriting Caregiver TAKEN).
         val familyDto = apiClient.fetchFamily(s.familyId)
         val medDtos = apiClient.fetchMedications(s.familyId)
         val fromDate = LocalDate.now(ZoneId.of(familyDto?.timezone ?: s.timezone)).minusDays(60).toString()
@@ -691,10 +719,19 @@ class MedicationRepository(
         val pauseDtos = apiClient.fetchPausePeriods(s.familyId)
         val memberDtos = apiClient.fetchFamilyMembers(s.familyId)
 
-        var shouldDismiss = false
+        val remoteLogsByKey = logDtos.associate { dto ->
+            val d = dto.toDomain()
+            "${d.medicationId}|${d.scheduledLocalDate}|${ScheduleCalculator.formatLocalTime(d.scheduledLocalTime)}" to d
+        }
+
+        // 2. Reconcile and flush pending outbox ops against fetched remote state
+        flushOutboxInternal(db, remoteLogsByKey)
+
+        var sawPauseActivated = false
+        var sawRemoteClose = false
 
         if (familyDto != null) {
-            if (familyDto.isPaused && !s.isPaused) shouldDismiss = true
+            if (familyDto.isPaused && !s.isPaused) sawPauseActivated = true
             settingsStore.update {
                 it.copy(
                     familyName = familyDto.name,
@@ -744,7 +781,7 @@ class MedicationRepository(
             )?.toDomain()
 
             if (remote.actorRole == ActorRole.CAREGIVER && DoseConflictResolver.shouldDismissActiveAlarm(local, remote)) {
-                shouldDismiss = true
+                sawRemoteClose = true
             }
             val winner = DoseConflictResolver.resolve(local, remote)
             db.doseLogDao().upsertByNaturalKey(winner.toEntity())
@@ -758,12 +795,25 @@ class MedicationRepository(
             db.familyMemberDao().deleteNotIn(entities.map { it.id })
         }
 
-        if (shouldDismiss) {
+        val updatedSettings = settingsStore.getSnapshot()
+        if (sawPauseActivated || updatedSettings.isEffectivelyPaused(nowMs)) {
             onDismissActiveAlarm()
+        } else if (sawRemoteClose) {
+            // Only dismiss the foreground alarm when NO other close-spaced due doses remain!
+            val zoneId = runCatching { ZoneId.of(updatedSettings.timezone) }.getOrDefault(ZoneId.systemDefault())
+            val clinicalDay = ScheduleCalculator.clinicalDayFor(java.time.Instant.ofEpochMilli(nowMs).atZone(zoneId))
+            val allMeds = db.medicationDao().getAllOnce().map { it.toDomain() }
+            val allLogs = db.doseLogDao().getAllOnce().map { it.toDomain() }
+            val allPauses = db.pausePeriodDao().getAllOnce().map { it.toDomain() }
+            val slots = ScheduleCalculator.slotsForClinicalDay(allMeds, clinicalDay, zoneId)
+            val remainingActive = ScheduleCalculator.buildActiveAlarmGroups(slots, allLogs, nowMs, allPauses)
+            if (remainingActive.isEmpty()) {
+                onDismissActiveAlarm()
+            }
         }
 
-        val updatedSettings = settingsStore.getSnapshot()
-        if (updatedSettings.appMode == AppMode.PATIENT) {
+        // Send heartbeat for BOTH Patient and Caregiver so rotated FCM tokens always sync!
+        if (updatedSettings.appMode == AppMode.PATIENT || updatedSettings.appMode == AppMode.CAREGIVER) {
             runCatching {
                 apiClient.sendHeartbeat(
                     familyId = updatedSettings.familyId,
@@ -781,33 +831,104 @@ class MedicationRepository(
         if (isDemo) return
         syncMutex.withLock {
             refreshCachedCloudConfig()
-            flushOutboxInternal(db)
+            flushOutboxInternal(db, emptyMap())
         }
     }
 
-    private suspend fun flushOutboxInternal(db: AppDatabase) {
+    private suspend fun flushOutboxInternal(db: AppDatabase, remoteLogsByKey: Map<String, DoseLog>) {
         val ops = db.pendingSyncOpDao().getAllOrdered()
         for (op in ops) {
+            if (op.attempts >= MAX_OUTBOX_ATTEMPTS) {
+                db.pendingSyncOpDao().deleteBySeq(op.seq)
+                continue
+            }
+            if (op.opType == OP_UPSERT_DOSE && remoteLogsByKey.isNotEmpty()) {
+                val queuedDto = runCatching { json.decodeFromString(DoseLogDto.serializer(), op.payloadJson) }.getOrNull()
+                if (queuedDto != null) {
+                    val queued = queuedDto.toDomain()
+                    val key = "${queued.medicationId}|${queued.scheduledLocalDate}|${ScheduleCalculator.formatLocalTime(queued.scheduledLocalTime)}"
+                    val remote = remoteLogsByKey[key]
+                    if (remote != null) {
+                        val winner = DoseConflictResolver.resolve(local = queued, remote = remote)
+                        if (winner === remote || (winner.status == remote.status && winner.updatedAtUtcMs == remote.updatedAtUtcMs && winner.actorRole == remote.actorRole)) {
+                            // Remote already supersedes this stale queued op; drop without overwriting server
+                            db.pendingSyncOpDao().deleteBySeq(op.seq)
+                            continue
+                        }
+                    }
+                }
+            }
+
             val result = runCatching {
                 when (op.opType) {
+                    OP_UPLOAD_PHOTO -> {
+                        val bytes = photoStore.readBytes(op.entityId)
+                        if (bytes != null) apiClient.uploadMedicationPhoto(op.payloadJson, bytes)
+                    }
                     OP_UPSERT_MED -> apiClient.upsertMedication(json.decodeFromString(MedicationDto.serializer(), op.payloadJson))
                     OP_UPSERT_DOSE -> apiClient.upsertDoseLog(json.decodeFromString(DoseLogDto.serializer(), op.payloadJson))
                     OP_INSERT_PRN -> apiClient.insertPrnLog(json.decodeFromString(PrnLogDto.serializer(), op.payloadJson))
                     OP_UPSERT_PAUSE -> apiClient.upsertPausePeriod(json.decodeFromString(PausePeriodDto.serializer(), op.payloadJson))
+                    OP_PATCH_FAMILY -> {
+                        val p = json.decodeFromString(FamilyPatchPayload.serializer(), op.payloadJson)
+                        apiClient.patchFamilySettings(
+                            familyId = op.entityId,
+                            ttsEnabled = p.ttsEnabled,
+                            snoozeMinutes = p.snoozeMinutes,
+                            defaultDelayMinutes = p.defaultDelayMinutes,
+                            timezone = p.timezone,
+                            isPaused = p.isPaused,
+                            pauseReason = p.pauseReason,
+                            pausedAtUtc = p.pausedAtUtc,
+                            pausedUntilUtc = p.pausedUntilUtc,
+                            clearPauseFields = p.clearPauseFields
+                        )
+                    }
                 }
             }
             if (result.isSuccess) {
                 db.pendingSyncOpDao().deleteBySeq(op.seq)
             } else {
-                db.pendingSyncOpDao().incrementAttempts(op.seq)
+                val err = result.exceptionOrNull()
+                if (err is SupabaseApiClient.SupabaseHttpException && err.isPermanentClientError) {
+                    db.pendingSyncOpDao().deleteBySeq(op.seq)
+                } else {
+                    db.pendingSyncOpDao().incrementAttempts(op.seq)
+                }
             }
         }
     }
 
+    private suspend fun enqueueFamilyPatch(db: AppDatabase, familyId: String, patch: FamilyPatchPayload) {
+        db.pendingSyncOpDao().enqueue(
+            PendingSyncOpEntity(
+                opType = OP_PATCH_FAMILY,
+                entityId = familyId,
+                payloadJson = json.encodeToString(FamilyPatchPayload.serializer(), patch)
+            )
+        )
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class FamilyPatchPayload(
+        val ttsEnabled: Boolean? = null,
+        val snoozeMinutes: Int? = null,
+        val defaultDelayMinutes: Int? = null,
+        val timezone: String? = null,
+        val isPaused: Boolean? = null,
+        val pauseReason: String? = null,
+        val pausedAtUtc: String? = null,
+        val pausedUntilUtc: String? = null,
+        val clearPauseFields: Boolean = false
+    )
+
     companion object {
+        private const val MAX_OUTBOX_ATTEMPTS = 5
+        private const val OP_UPLOAD_PHOTO = "UPLOAD_PHOTO"
         private const val OP_UPSERT_MED = "UPSERT_MED"
         private const val OP_UPSERT_DOSE = "UPSERT_DOSE"
         private const val OP_INSERT_PRN = "INSERT_PRN"
         private const val OP_UPSERT_PAUSE = "UPSERT_PAUSE"
+        private const val OP_PATCH_FAMILY = "PATCH_FAMILY"
     }
 }

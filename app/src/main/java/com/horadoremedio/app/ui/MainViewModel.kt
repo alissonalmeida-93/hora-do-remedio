@@ -33,6 +33,7 @@ data class AppUiState(
     val loaded: Boolean = false,
     val settings: StoredSettings = StoredSettings(),
     val medications: List<Medication> = emptyList(),
+    val allMedications: List<Medication> = emptyList(),
     val doseLogs: List<DoseLog> = emptyList(),
     val prnLogs: List<PrnLog> = emptyList(),
     val pausePeriods: List<PausePeriod> = emptyList(),
@@ -83,7 +84,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val uiState: StateFlow<AppUiState> = combine(
         repo.settingsStore.settingsFlow,
-        repo.observeMedications(),
+        repo.observeAllMedicationsIncludingArchived(),
         repo.observeDoseLogs(),
         repo.observePrnLogs(),
         repo.observePausePeriods(),
@@ -93,7 +94,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         @Suppress("UNCHECKED_CAST")
         val settings = values[0] as StoredSettings
         @Suppress("UNCHECKED_CAST")
-        val meds = values[1] as List<Medication>
+        val allMeds = values[1] as List<Medication>
+        val activeMeds = allMeds.filter { it.archivedAtUtcMs == null }
         @Suppress("UNCHECKED_CAST")
         val logs = values[2] as List<DoseLog>
         @Suppress("UNCHECKED_CAST")
@@ -104,18 +106,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val members = values[5] as List<FamilyMember>
         val extra = values[6] as ExtraUiState
 
+        val effectivelyPaused = settings.isEffectivelyPaused(extra.nowMs)
         val zoneId = runCatching { ZoneId.of(settings.timezone) }.getOrDefault(ZoneId.systemDefault())
         val clinicalToday = ScheduleCalculator.clinicalDayFor(Instant.ofEpochMilli(extra.nowMs).atZone(zoneId))
-        val slots = ScheduleCalculator.slotsForClinicalDay(meds, clinicalToday, zoneId)
+        val slots = ScheduleCalculator.slotsForClinicalDay(activeMeds, clinicalToday, zoneId)
         val timeline = ScheduleCalculator.buildTimelineItems(
             slots = slots,
             logs = logs,
             pausePeriods = pauses,
             defaultDelayMinutes = settings.defaultDelayMinutes,
             nowEpochMs = extra.nowMs,
-            isCurrentlyPaused = settings.isPaused
+            isCurrentlyPaused = effectivelyPaused
         )
-        val activeGroups = if (settings.isPaused || settings.appMode == AppMode.CAREGIVER || settings.appMode == AppMode.UNSET) {
+        val activeGroups = if (effectivelyPaused || settings.appMode == AppMode.CAREGIVER || settings.appMode == AppMode.UNSET) {
             emptyList()
         } else {
             ScheduleCalculator.buildActiveAlarmGroups(slots, logs, extra.nowMs, pauses)
@@ -124,7 +127,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AppUiState(
             loaded = true,
             settings = settings,
-            medications = meds,
+            medications = activeMeds,
+            allMedications = allMeds,
             doseLogs = logs,
             prnLogs = prns,
             pausePeriods = pauses,
@@ -304,10 +308,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.setDefaultDelayMinutes(minutes) }
     }
 
-    fun resetPatientPin(newPin: String) {
+    fun resetPatientPin(newPin: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             repo.resetPatientPin(newPin)
-                .onFailure { errorMessage.value = it.message }
+                .onSuccess { onSuccess() }
+                .onFailure { errorMessage.value = it.message ?: "Erro ao atualizar PIN." }
         }
     }
 

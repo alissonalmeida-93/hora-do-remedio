@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,7 +30,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,8 +42,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Tremor-tolerant hold-to-confirm button (~1.5s default).
- * Uses awaitEachGesture and checks only button bounds rather than strict 8dp touch slop
- * so elderly users with shaky hands don't accidentally cancel while holding.
+ * Uses rememberUpdatedState so updated closures (e.g. selected PRN med or note) are always called,
+ * dp-scaled touch slop inside bounds, change.consume() to stop LazyColumn scroll steals, and semantics.
  */
 @Composable
 fun HoldToConfirmButton(
@@ -52,9 +56,16 @@ fun HoldToConfirmButton(
     contentColor: Color = Color.White
 ) {
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val slopPx = with(density) { 28.dp.toPx() }
+    val currentOnConfirmed by rememberUpdatedState(onConfirmed)
     val scope = rememberCoroutineScope()
     var progress by remember { mutableFloatStateOf(0f) }
     var holding by remember { mutableStateOf(false) }
+    val secondsLabel = remember(holdDurationMs) {
+        val secs = holdDurationMs / 1000.0
+        String.format(java.util.Locale("pt", "BR"), "%.1fs", secs)
+    }
 
     Box(
         modifier = modifier
@@ -62,9 +73,11 @@ fun HoldToConfirmButton(
             .height(68.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(baseColor)
-            .pointerInput(label, holdDurationMs) {
+            .semantics { contentDescription = "$label — segure por $secondsLabel para confirmar" }
+            .pointerInput(holdDurationMs, slopPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
                     holding = true
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     val startMs = System.currentTimeMillis()
@@ -78,7 +91,7 @@ fun HoldToConfirmButton(
                             if (frac >= 1f && !completed) {
                                 completed = true
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onConfirmed()
+                                currentOnConfirmed()
                                 break
                             }
                             delay(25L)
@@ -93,11 +106,12 @@ fun HoldToConfirmButton(
                                 break
                             }
                             val p = change.position
-                            val inside = p.x >= -24f && p.y >= -24f &&
-                                p.x <= size.width + 24f && p.y <= size.height + 24f
+                            val inside = p.x >= -slopPx && p.y >= -slopPx &&
+                                p.x <= size.width + slopPx && p.y <= size.height + slopPx
                             if (!inside) {
                                 break
                             }
+                            change.consume()
                         }
                     } finally {
                         holding = false
@@ -130,7 +144,7 @@ fun HoldToConfirmButton(
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                text = if (holding) "Continue segurando..." else "$label (segure 1,5s)",
+                text = if (holding) "Continue segurando..." else "$label (segure $secondsLabel)",
                 color = contentColor,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold

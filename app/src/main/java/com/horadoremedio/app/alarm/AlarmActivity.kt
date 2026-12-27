@@ -138,9 +138,10 @@ class AlarmActivity : ComponentActivity() {
 
             val groups by queueFlow.collectAsState(initial = emptyList())
             var hasSeenItems by remember { mutableStateOf(false) }
+            val submittedKeys = remember { mutableSetOf<String>() }
 
-            LaunchedEffect(groups, currentSettings.isPaused, isTestAlarm) {
-                if (currentSettings.isPaused && !isTestAlarm) {
+            LaunchedEffect(groups, currentSettings.isPaused, currentSettings.pausedUntilUtcMs, isTestAlarm) {
+                if (currentSettings.isEffectivelyPaused() && !isTestAlarm) {
                     AlarmForegroundService.stopService(applicationContext)
                     finish()
                     return@LaunchedEffect
@@ -167,9 +168,11 @@ class AlarmActivity : ComponentActivity() {
                     ContextCompat.startForegroundService(applicationContext, repeatIntent)
                 },
                 onTake = { item ->
-                    scope.launch {
-                        recordTaken(db, currentSettings.familyId.ifBlank { "demo-family" }, item)
-                        refreshTick.value = System.currentTimeMillis()
+                    if (submittedKeys.add(item.slot.naturalKey)) {
+                        scope.launch {
+                            recordTaken(db, currentSettings.familyId.ifBlank { "demo-family" }, item)
+                            refreshTick.value = System.currentTimeMillis()
+                        }
                     }
                 },
                 onSnooze = { item ->
@@ -184,9 +187,11 @@ class AlarmActivity : ComponentActivity() {
                     }
                 },
                 onSkip = { item, reason ->
-                    scope.launch {
-                        recordSkip(db, currentSettings.familyId.ifBlank { "demo-family" }, item, reason)
-                        refreshTick.value = System.currentTimeMillis()
+                    if (submittedKeys.add(item.slot.naturalKey)) {
+                        scope.launch {
+                            recordSkip(db, currentSettings.familyId.ifBlank { "demo-family" }, item, reason)
+                            refreshTick.value = System.currentTimeMillis()
+                        }
                     }
                 },
                 onDismissTest = {
@@ -213,11 +218,10 @@ class AlarmActivity : ComponentActivity() {
     }
 
     private fun configureLockScreenFlags() {
+        // Show directly over the lock screen WITHOUT popping PIN/biometric unlock prompt
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            km.requestDismissKeyguard(this, null)
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }

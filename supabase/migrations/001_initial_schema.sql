@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS public.pairing_codes (
     purpose TEXT NOT NULL CHECK (purpose IN ('caregiver_join', 'patient_transfer')),
     expires_at TIMESTAMPTZ NOT NULL,
     used_at TIMESTAMPTZ,
+    failed_attempts INT NOT NULL DEFAULT 0,
     created_by_user_id UUID NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -163,8 +164,9 @@ CREATE TABLE IF NOT EXISTS public.push_outbox (
     title TEXT NOT NULL,
     body TEXT NOT NULL,
     data JSONB NOT NULL DEFAULT '{}'::jsonb,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'sent', 'failed')),
     attempts INT NOT NULL DEFAULT 0,
+    claimed_at TIMESTAMPTZ,
     last_error TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     sent_at TIMESTAMPTZ
@@ -172,7 +174,7 @@ CREATE TABLE IF NOT EXISTS public.push_outbox (
 
 CREATE INDEX IF NOT EXISTS idx_push_outbox_pending
     ON public.push_outbox (status, attempts, created_at)
-    WHERE status = 'pending' AND attempts < 5;
+    WHERE status IN ('pending', 'processing') AND attempts < 5;
 
 -- =============================================================================
 -- 2. HELPER DE SEGURANÇA (SEM RECURSÃO RLS)
@@ -206,15 +208,16 @@ CREATE POLICY families_select ON public.families
 
 DROP POLICY IF EXISTS families_update ON public.families;
 CREATE POLICY families_update ON public.families
-    FOR UPDATE USING (id IN (SELECT public.get_my_family_ids()));
+    FOR UPDATE USING (id IN (SELECT public.get_my_family_ids()))
+    WITH CHECK (id IN (SELECT public.get_my_family_ids()));
 
 DROP POLICY IF EXISTS members_select ON public.family_members;
 CREATE POLICY members_select ON public.family_members
     FOR SELECT USING (family_id IN (SELECT public.get_my_family_ids()));
 
+-- Removido members_update_self para impedir adulteração de family_id ou role.
+-- Atualizações de token/last_seen/timezone ocorrem exclusivamente pela RPC heartbeat().
 DROP POLICY IF EXISTS members_update_self ON public.family_members;
-CREATE POLICY members_update_self ON public.family_members
-    FOR UPDATE USING (user_id = auth.uid());
 
 DROP POLICY IF EXISTS meds_all ON public.medications;
 CREATE POLICY meds_all ON public.medications
@@ -330,7 +333,7 @@ BEGIN
        AND purpose = 'caregiver_join'
        AND used_at IS NULL;
 
-    v_code := lpad((floor(random() * 1000000))::int::text, 6, '0');
+    v_code := lpad(((abs(('x' || encode(gen_random_bytes(4), 'hex'))::bit(32)::int) % 1000000))::text, 6, '0');
     v_qr := encode(gen_random_bytes(24), 'hex');
 
     INSERT INTO public.pairing_codes (family_id, code, qr_token, purpose, expires_at, created_by_user_id)
@@ -376,12 +379,21 @@ BEGIN
      WHERE purpose = 'caregiver_join'
        AND used_at IS NULL
        AND expires_at > now()
+       AND failed_attempts < 10
        AND (code = v_clean OR qr_token = v_clean)
      ORDER BY created_at DESC
-     LIMIT 1;
+     LIMIT 1
+     FOR UPDATE SKIP LOCKED;
 
     IF NOT FOUND THEN
         INSERT INTO public.pairing_attempts (user_id) VALUES (v_uid);
+        -- Incrementa tentativas falhas globais nos códigos ativos para barrar força bruta multi-UID
+        UPDATE public.pairing_codes
+           SET failed_attempts = failed_attempts + 1,
+               used_at = CASE WHEN failed_attempts + 1 >= 10 THEN now() ELSE NULL END
+         WHERE purpose = 'caregiver_join'
+           AND used_at IS NULL
+           AND expires_at > now();
         RAISE EXCEPTION 'Código inválido ou expirado';
     END IF;
 
@@ -434,7 +446,7 @@ BEGIN
        SET used_at = now()
      WHERE family_id = p_family_id AND purpose = 'patient_transfer' AND used_at IS NULL;
 
-    v_code := lpad((floor(random() * 1000000))::int::text, 6, '0');
+    v_code := lpad(((abs(('x' || encode(gen_random_bytes(4), 'hex'))::bit(32)::int) % 1000000))::text, 6, '0');
     v_qr := encode(gen_random_bytes(24), 'hex');
 
     INSERT INTO public.pairing_codes (family_id, code, qr_token, purpose, expires_at, created_by_user_id)
@@ -476,12 +488,20 @@ BEGIN
      WHERE purpose = 'patient_transfer'
        AND used_at IS NULL
        AND expires_at > now()
+       AND failed_attempts < 10
        AND (code = v_clean OR qr_token = v_clean)
      ORDER BY created_at DESC
-     LIMIT 1;
+     LIMIT 1
+     FOR UPDATE SKIP LOCKED;
 
     IF NOT FOUND THEN
         INSERT INTO public.pairing_attempts (user_id) VALUES (v_uid);
+        UPDATE public.pairing_codes
+           SET failed_attempts = failed_attempts + 1,
+               used_at = CASE WHEN failed_attempts + 1 >= 10 THEN now() ELSE NULL END
+         WHERE purpose = 'patient_transfer'
+           AND used_at IS NULL
+           AND expires_at > now();
         RAISE EXCEPTION 'Código de transferência inválido ou expirado';
     END IF;
 
@@ -816,6 +836,9 @@ BEGIN
             IF v_med.schedule_type = 'DAILY_FIXED'
                OR (v_med.schedule_type = 'WEEKLY_DAYS' AND (v_med.weekdays_mask & v_dow_bit) <> 0) THEN
                 FOREACH v_t IN ARRAY v_med.times LOOP
+                    IF trim(v_t) !~ '^([01][0-9]|2[0-3]):[0-5][0-9]' THEN
+                        CONTINUE;
+                    END IF;
                     v_time := (left(trim(v_t), 5) || ':00')::time;
                     v_sched_utc := (v_date + v_time) AT TIME ZONE v_fam.timezone;
                     IF v_sched_utc <= p_now THEN
@@ -832,8 +855,12 @@ BEGIN
 
             ELSIF v_med.schedule_type = 'INTERVAL_HOURS'
                   AND v_med.interval_hours IS NOT NULL
-                  AND v_med.interval_hours > 0 THEN
-                v_time := (left(COALESCE(NULLIF(trim(v_med.interval_start_time), ''), v_med.times[1], '06:00'), 5) || ':00')::time;
+                  AND v_med.interval_hours BETWEEN 1 AND 720 THEN
+                v_t := COALESCE(NULLIF(trim(v_med.interval_start_time), ''), v_med.times[1]);
+                IF v_t IS NULL OR trim(v_t) !~ '^([01][0-9]|2[0-3]):[0-5][0-9]' THEN
+                    CONTINUE;
+                END IF;
+                v_time := (left(trim(v_t), 5) || ':00')::time;
                 v_anchor := v_med.start_date + v_time;
                 v_day_start := v_date::timestamp;
                 v_day_end := (v_date + 1)::timestamp;
@@ -845,6 +872,9 @@ BEGIN
                     ELSE
                         v_k := ceil(v_hours_diff / v_med.interval_hours)::bigint;
                     END IF;
+                    WHILE v_k > 0 AND (v_anchor + make_interval(hours => ((v_k - 1) * v_med.interval_hours)::int)) >= v_day_start LOOP
+                        v_k := v_k - 1;
+                    END LOOP;
 
                     LOOP
                         v_candidate := v_anchor + make_interval(hours => (v_k * v_med.interval_hours)::int);
@@ -871,6 +901,73 @@ BEGIN
 END;
 $$;
 
+-- Trigger de proteção contra sobrescrita stale e perda de delay_alert_sent_at/snapshots
+CREATE OR REPLACE FUNCTION public.guard_dose_log_update()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    NEW.delay_alert_sent_at := COALESCE(NEW.delay_alert_sent_at, OLD.delay_alert_sent_at);
+    IF NEW.medication_name_snapshot IS NULL OR trim(NEW.medication_name_snapshot) = '' THEN
+        NEW.medication_name_snapshot := OLD.medication_name_snapshot;
+    END IF;
+    IF NEW.dosage_snapshot IS NULL OR trim(NEW.dosage_snapshot) = '' THEN
+        NEW.dosage_snapshot := OLD.dosage_snapshot;
+    END IF;
+
+    -- Nunca permite que um PENDING não-cuidador sobrescreva um TAKEN confirmado
+    IF OLD.status = 'TAKEN' AND OLD.taken_at_utc IS NOT NULL
+       AND NEW.status = 'PENDING' AND NEW.actor_role <> 'CAREGIVER' THEN
+        RETURN OLD;
+    END IF;
+
+    -- Ignora gravações com updated_at mais antigo que o estado atual (exceto marcação interna de alerta)
+    IF NEW.updated_at < OLD.updated_at
+       AND NEW.delay_alert_sent_at IS NOT DISTINCT FROM OLD.delay_alert_sent_at THEN
+        RETURN OLD;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_guard_dose_log_update ON public.dose_logs;
+CREATE TRIGGER trg_guard_dose_log_update
+    BEFORE UPDATE ON public.dose_logs
+    FOR EACH ROW EXECUTE FUNCTION public.guard_dose_log_update();
+
+-- Claim atômico para a Edge Function send-push (evita duplicatas em execuções concorrentes)
+CREATE OR REPLACE FUNCTION public.claim_pending_outbox(p_limit INT DEFAULT 50)
+RETURNS SETOF public.push_outbox
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    RETURN QUERY
+    WITH candidates AS (
+        SELECT id
+          FROM public.push_outbox
+         WHERE attempts < 5
+           AND (
+               status = 'pending'
+               OR (status = 'processing' AND claimed_at < now() - interval '5 minutes')
+           )
+         ORDER BY created_at ASC
+         LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 100)
+         FOR UPDATE SKIP LOCKED
+    )
+    UPDATE public.push_outbox po
+       SET status = 'processing',
+           claimed_at = now()
+      FROM candidates c
+     WHERE po.id = c.id
+    RETURNING po.*;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.dispatch_pending_outbox()
 RETURNS VOID
 LANGUAGE plpgsql
@@ -883,7 +980,9 @@ DECLARE
     v_push_secret TEXT;
 BEGIN
     SELECT EXISTS (
-        SELECT 1 FROM public.push_outbox WHERE status = 'pending' AND attempts < 5
+        SELECT 1 FROM public.push_outbox
+         WHERE attempts < 5
+           AND (status = 'pending' OR (status = 'processing' AND claimed_at < now() - interval '5 minutes'))
     ) INTO v_has_pending;
 
     -- Só chama a Edge Function se realmente houver alerta pendente (economiza cota gratuita)
@@ -926,6 +1025,7 @@ DECLARE
     v_offline_note TEXT;
     v_first_3 TEXT[];
     v_extra INT;
+    v_key_hash TEXT;
 BEGIN
     -- Auto-retoma famílias cuja pausa temporária já expirou
     UPDATE public.families
@@ -972,14 +1072,14 @@ BEGIN
             ON CONFLICT (medication_id, scheduled_local_date, scheduled_local_time) DO NOTHING;
         END LOOP;
 
-        -- 2. Agrupa atrasos pelo mesmo horário em UM ÚNICO push consolidado por família
+        -- 2. Agrupa atrasos pelo mesmo horário em UM ÚNICO push consolidado por conjunto atrasado
         FOR v_grp IN
             SELECT
                 dl.scheduled_local_date,
                 dl.scheduled_local_time,
                 min(dl.scheduled_at_utc) AS scheduled_at_utc,
                 array_agg(dl.medication_name_snapshot ORDER BY dl.medication_name_snapshot) AS names,
-                array_agg(dl.id) AS log_ids,
+                array_agg(dl.id ORDER BY dl.id) AS log_ids,
                 bool_or(dl.status = 'SNOOZED') AS any_snoozed
             FROM public.dose_logs dl
             LEFT JOIN public.medications m ON m.id = dl.medication_id
@@ -1007,11 +1107,14 @@ BEGIN
                 v_offline_note := '';
             END IF;
 
+            -- Inclui hash dos IDs para suportar tolerâncias diferentes no mesmo horário
+            v_key_hash := left(md5(array_to_string(v_grp.log_ids, ',')), 8);
+
             INSERT INTO public.push_outbox (
                 family_id, idempotency_key, event_type, target_role, title, body, data
             ) VALUES (
                 v_fam.id,
-                'delay-' || v_fam.id::text || '-' || v_grp.scheduled_local_date::text || '-' || to_char(v_grp.scheduled_local_time, 'HH24:MI'),
+                'delay-' || v_fam.id::text || '-' || v_grp.scheduled_local_date::text || '-' || to_char(v_grp.scheduled_local_time, 'HH24:MI') || '-' || v_key_hash,
                 'DELAYED_DOSE',
                 'caregiver',
                 CASE
@@ -1040,6 +1143,41 @@ BEGIN
     PERFORM public.dispatch_pending_outbox();
 END;
 $$;
+
+-- =============================================================================
+-- 6. RESTRIÇÃO DE PRIVILÉGIOS (SECURITY DEFINER HARDENING)
+-- =============================================================================
+
+-- Funções internas/cron/triggers: revoga acesso público/anon/authenticated
+REVOKE ALL ON FUNCTION public.expand_due_slots_for_family(UUID, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.dispatch_pending_outbox() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.check_delayed_doses() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.claim_pending_outbox(INT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_pending_outbox(INT) TO service_role;
+
+REVOKE ALL ON FUNCTION public.bump_family_config_and_notify_sync() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notify_skip_dose() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notify_prn_logged() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.notify_pause_changed() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.guard_dose_log_update() FROM PUBLIC, anon, authenticated;
+
+-- RPCs do app: acessíveis somente para usuários autenticados (Anonymous Auth)
+REVOKE ALL ON FUNCTION public.create_family(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_family(TEXT, TEXT, TEXT, TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.generate_pairing_code(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.generate_pairing_code(UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.join_family_by_code(TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.join_family_by_code(TEXT, TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.create_patient_transfer_code(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_patient_transfer_code(UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.claim_patient_transfer(TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.claim_patient_transfer(TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.heartbeat(UUID, BIGINT, TEXT, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.heartbeat(UUID, BIGINT, TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.reset_patient_pin(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reset_patient_pin(UUID, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.revoke_family_member(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.revoke_family_member(UUID) TO authenticated;
 
 -- Agenda checagem a cada 1 minuto
 SELECT cron.unschedule('hora-do-remedio-delay-check')

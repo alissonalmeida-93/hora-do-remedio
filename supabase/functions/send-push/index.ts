@@ -1,10 +1,10 @@
 // Supabase Edge Function: send-push
 // Zero-dependency Deno handler using Web Crypto RS256 JWT -> Google OAuth2 -> FCM HTTP v1.
-// Secrets required in Supabase Edge Function secrets:
-//   - FIREBASE_SERVICE_ACCOUNT_JSON (raw JSON of Firebase Service Account)
-//   - PUSH_WEBHOOK_SECRET           (matches Vault secret 'push_webhook_secret')
-//   - SUPABASE_URL                  (provided automatically by Supabase)
-//   - SUPABASE_SERVICE_ROLE_KEY     (provided automatically by Supabase)
+// Hardened with:
+//   - atomic outbox claiming via claim_pending_outbox() RPC (FOR UPDATE SKIP LOCKED)
+//   - data-only HIGH-priority Android pushes so onMessageReceived() always runs in background
+//     to post on CHANNEL_CAREGIVER_ALERTS and trigger SyncWorker.enqueueExpedited()
+//   - per-target partial failure retries & dead-token pruning (UNREGISTERED / INVALID_ARGUMENT)
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
@@ -27,6 +27,18 @@ interface OutboxRow {
 }
 
 let cachedAccessToken: { token: string; expiresAtMs: number } | null = null;
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
 
 function base64UrlEncode(input: Uint8Array | string): string {
   const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
@@ -106,7 +118,7 @@ async function sendFcmMessage(
   accessToken: string,
   fcmToken: string,
   row: OutboxRow,
-): Promise<{ ok: boolean; unregistered: boolean; error?: string }> {
+): Promise<{ ok: boolean; deadToken: boolean; error?: string }> {
   const stringData: Record<string, string> = {
     type: row.event_type,
     title: row.title,
@@ -116,8 +128,8 @@ async function sendFcmMessage(
     stringData[k] = String(v ?? "");
   }
 
-  const isQuietSync = row.event_type === "SYNC_MEDICATIONS" || row.event_type === "PAUSE_CHANGED";
-
+  // Data-only HIGH priority payload so HoraDoRemedioMessagingService.onMessageReceived()
+  // ALWAYS runs in background, posts on the proper Android notification channel, and runs SyncWorker.
   const payload = {
     message: {
       token: fcmToken,
@@ -125,12 +137,6 @@ async function sendFcmMessage(
       android: {
         priority: "HIGH",
       },
-      notification: isQuietSync
-        ? undefined
-        : {
-            title: row.title,
-            body: row.body,
-          },
     },
   };
 
@@ -147,17 +153,20 @@ async function sendFcmMessage(
   );
 
   if (resp.ok) {
-    return { ok: true, unregistered: false };
+    return { ok: true, deadToken: false };
   }
   const errBody = await resp.text();
-  const unregistered = resp.status === 404 || errBody.includes("UNREGISTERED");
-  return { ok: false, unregistered, error: `HTTP ${resp.status}: ${errBody.slice(0, 300)}` };
+  const deadToken =
+    resp.status === 404 ||
+    errBody.includes("UNREGISTERED") ||
+    (resp.status === 400 && errBody.includes("INVALID_ARGUMENT"));
+  return { ok: false, deadToken, error: `HTTP ${resp.status}: ${errBody.slice(0, 300)}` };
 }
 
 Deno.serve(async (req) => {
   const expectedSecret = Deno.env.get("PUSH_WEBHOOK_SECRET") ?? "";
   const providedSecret = req.headers.get("X-Push-Secret") ?? "";
-  if (!expectedSecret || providedSecret !== expectedSecret) {
+  if (!expectedSecret || !constantTimeEqual(providedSecret, expectedSecret)) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
   }
 
@@ -171,16 +180,11 @@ Deno.serve(async (req) => {
   const sa: ServiceAccount = JSON.parse(saRaw);
   const supabase = createClient(supabaseUrl, serviceRoleKey);
 
-  const { data: rows, error: fetchErr } = await supabase
-    .from("push_outbox")
-    .select("*")
-    .eq("status", "pending")
-    .lt("attempts", 5)
-    .order("created_at", { ascending: true })
-    .limit(50);
+  // Atomic claim using FOR UPDATE SKIP LOCKED prevents duplicate pushes on overlap
+  const { data: rows, error: claimErr } = await supabase.rpc("claim_pending_outbox", { p_limit: 50 });
 
-  if (fetchErr) {
-    return new Response(JSON.stringify({ error: fetchErr.message }), { status: 500 });
+  if (claimErr) {
+    return new Response(JSON.stringify({ error: claimErr.message }), { status: 500 });
   }
   if (!rows || rows.length === 0) {
     return new Response(JSON.stringify({ processed: 0 }), { status: 200 });
@@ -207,7 +211,12 @@ Deno.serve(async (req) => {
     if (validTargets.length === 0) {
       await supabase
         .from("push_outbox")
-        .update({ status: "sent", sent_at: new Date().toISOString(), last_error: "No target FCM tokens" })
+        .update({
+          status: "sent",
+          claimed_at: null,
+          sent_at: new Date().toISOString(),
+          last_error: "No target FCM tokens",
+        })
         .eq("id", row.id);
       continue;
     }
@@ -215,28 +224,30 @@ Deno.serve(async (req) => {
     const results = await Promise.allSettled(
       validTargets.map(async (t) => {
         const res = await sendFcmMessage(sa.project_id, accessToken, t.fcm_token as string, row);
-        if (res.unregistered) {
+        if (res.deadToken) {
           await supabase.from("family_members").update({ fcm_token: null }).eq("id", t.id);
         }
         return res;
       }),
     );
 
-    const anySuccess = results.some((r) => r.status === "fulfilled" && r.value.ok);
-    const errors = results
-      .filter((r) => r.status === "rejected" || (r.status === "fulfilled" && !r.value.ok))
+    const transientFailures = results.filter(
+      (r) => r.status === "rejected" || (r.status === "fulfilled" && !r.value.ok && !r.value.deadToken),
+    );
+    const errors = transientFailures
       .map((r) => (r.status === "rejected" ? String(r.reason) : r.value.error))
       .join("; ");
 
-    if (anySuccess) {
+    if (transientFailures.length === 0) {
       sentCount++;
       await supabase
         .from("push_outbox")
         .update({
           status: "sent",
+          claimed_at: null,
           attempts: row.attempts + 1,
           sent_at: new Date().toISOString(),
-          last_error: errors || null,
+          last_error: null,
         })
         .eq("id", row.id);
     } else {
@@ -245,8 +256,9 @@ Deno.serve(async (req) => {
         .from("push_outbox")
         .update({
           status: nextAttempts >= 5 ? "failed" : "pending",
+          claimed_at: null,
           attempts: nextAttempts,
-          last_error: errors || "All deliveries failed",
+          last_error: errors || "Transient delivery failure",
         })
         .eq("id", row.id);
     }

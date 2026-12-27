@@ -19,8 +19,14 @@ class SupabaseApiClient(
     private val anonKeyProvider: () -> String
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val doseJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val jpegMedia = "image/jpeg".toMediaType()
+
+    class SupabaseHttpException(val statusCode: Int, message: String) : IOException(message) {
+        val isPermanentClientError: Boolean
+            get() = statusCode in 400..499 && statusCode != 401 && statusCode != 408 && statusCode != 429
+    }
 
     private suspend fun authorizedBuilder(path: String): Request.Builder {
         val token = authClient.ensureValidAccessToken()
@@ -87,7 +93,7 @@ class SupabaseApiClient(
     }
 
     suspend fun upsertDoseLog(dto: DoseLogDto) = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(DoseLogDto.serializer(), dto)
+        val body = doseJson.encodeToString(DoseLogDto.serializer(), dto)
         val req = authorizedBuilder(
             "/rest/v1/dose_logs?on_conflict=medication_id,scheduled_local_date,scheduled_local_time"
         )
@@ -282,7 +288,7 @@ class SupabaseApiClient(
         httpClient.newCall(request).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IOException("Supabase HTTP ${resp.code}: $body")
+                throw SupabaseHttpException(resp.code, "Supabase HTTP ${resp.code}: $body")
             }
             return parse(body)
         }
@@ -292,7 +298,7 @@ class SupabaseApiClient(
         httpClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val body = resp.body?.string().orEmpty()
-                throw IOException("Supabase HTTP ${resp.code}: $body")
+                throw SupabaseHttpException(resp.code, "Supabase HTTP ${resp.code}: $body")
             }
         }
     }

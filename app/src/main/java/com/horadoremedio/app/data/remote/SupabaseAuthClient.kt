@@ -7,6 +7,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,7 +18,8 @@ import java.time.Instant
 
 /**
  * Handles Supabase Anonymous Auth and JWT refresh behind a single-flight Mutex.
- * Prevents concurrent background workers/UI from triggering refresh-token reuse revocation.
+ * Prevents concurrent background workers/UI from triggering refresh-token reuse revocation,
+ * and NEVER replaces an existing paired session with a new anonymous UID on transient failure.
  */
 class SupabaseAuthClient(
     private val httpClient: OkHttpClient,
@@ -36,11 +39,11 @@ class SupabaseAuthClient(
         }
 
         if (existing != null && existing.refreshToken.isNotBlank()) {
-            val refreshed = runCatching { refreshToken(existing.refreshToken) }.getOrNull()
-            if (refreshed != null) {
-                tokenStore.saveSession(refreshed)
-                return@withLock refreshed.accessToken
-            }
+            // Do NOT fall back to signInAnonymously() here: a transient 5xx/offline error
+            // would permanently orphan the device from its family!
+            val refreshed = refreshToken(existing.refreshToken)
+            tokenStore.saveSession(refreshed)
+            return@withLock refreshed.accessToken
         }
 
         val created = signInAnonymously()
@@ -82,7 +85,7 @@ class SupabaseAuthClient(
     private suspend fun refreshToken(refreshToken: String): AuthSession = withContext(Dispatchers.IO) {
         val baseUrl = baseUrlProvider().trimEnd('/')
         val anonKey = anonKeyProvider()
-        val payload = """{"refresh_token":"$refreshToken"}"""
+        val payload = buildJsonObject { put("refresh_token", refreshToken) }.toString()
         val request = Request.Builder()
             .url("$baseUrl/auth/v1/token?grant_type=refresh_token")
             .header("apikey", anonKey)

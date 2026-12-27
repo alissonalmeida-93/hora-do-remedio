@@ -76,6 +76,7 @@ import java.util.UUID
 @Composable
 fun CaregiverMedicationsScreen(
     familyId: String,
+    timezone: String,
     medications: List<Medication>,
     onSaveMedication: (Medication, Uri?) -> Unit,
     onToggleActive: (Medication, Boolean) -> Unit,
@@ -196,6 +197,7 @@ fun CaregiverMedicationsScreen(
     if (showEditor) {
         MedicationEditorDialog(
             familyId = familyId,
+            timezone = timezone,
             existing = editingMed,
             onSave = { med, photoUri ->
                 onSaveMedication(med, photoUri)
@@ -230,11 +232,15 @@ fun CaregiverMedicationsScreen(
 @Composable
 private fun MedicationEditorDialog(
     familyId: String,
+    timezone: String,
     existing: Medication?,
     onSave: (Medication, Uri?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val zoneId = remember(timezone) { runCatching { java.time.ZoneId.of(timezone) }.getOrDefault(java.time.ZoneId.systemDefault()) }
+    val timeRegex = remember { Regex("^([01]\\d|2[0-3]):[0-5]\\d$") }
+
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var dosage by remember { mutableStateOf(existing?.dosageDisplay ?: "1 comprimido") }
     var instructions by remember { mutableStateOf(existing?.instructions ?: "") }
@@ -248,12 +254,55 @@ private fun MedicationEditorDialog(
     var toleranceText by remember { mutableStateOf(existing?.delayToleranceMinutes?.toString() ?: "") }
     var pickedPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var cameraPermissionError by remember { mutableStateOf<String?>(null) }
 
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) pickedPhotoUri = uri
     }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         if (ok && tempCameraUri != null) pickedPhotoUri = tempCameraUri
+    }
+    val launchCamera = remember(context) {
+        {
+            cameraPermissionError = null
+            val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = File(dir, "med_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            tempCameraUri = uri
+            cameraLauncher.launch(uri)
+        }
+    }
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchCamera()
+        else cameraPermissionError = "Permissão da câmera negada. Use a Galeria ou libere a câmera."
+    }
+
+    val effectiveTimes = buildList {
+        addAll(times)
+        val pending = newTimeText.trim()
+        if (pending.matches(timeRegex) && pending !in times) add(pending)
+    }.sorted()
+
+    val intervalHoursVal = intervalHoursText.toIntOrNull()
+    val parsedEndDate = if (endDateText.trim().isEmpty()) null else runCatching { LocalDate.parse(endDateText.trim()) }.getOrNull()
+    val parsedTolerance = if (toleranceText.trim().isEmpty()) null else toleranceText.trim().toIntOrNull()
+
+    val validationError: String? = when {
+        name.isBlank() -> "Informe o nome do medicamento."
+        dosage.isBlank() -> "Informe a dosagem."
+        (scheduleType == ScheduleType.DAILY_FIXED || scheduleType == ScheduleType.WEEKLY_DAYS) && effectiveTimes.isEmpty() ->
+            "Adicione pelo menos um horário válido (HH:mm)."
+        scheduleType == ScheduleType.WEEKLY_DAYS && weekdaysMask == 0 ->
+            "Selecione ao menos um dia da semana."
+        scheduleType == ScheduleType.INTERVAL_HOURS && (intervalHoursVal == null || intervalHoursVal !in 1..720) ->
+            "Informe um intervalo entre 1 e 720 horas."
+        scheduleType == ScheduleType.INTERVAL_HOURS && !intervalStartText.trim().matches(timeRegex) ->
+            "Horário inicial inválido (use HH:mm, ex.: 06:00)."
+        endDateText.trim().isNotEmpty() && parsedEndDate == null ->
+            "Data de término inválida (use AAAA-MM-DD)."
+        toleranceText.trim().isNotEmpty() && (parsedTolerance == null || parsedTolerance < 5) ->
+            "Tolerância deve ser um número >= 5 minutos."
+        else -> null
     }
 
     val dosagePresets = listOf("1 comprimido", "1/2 comprimido", "2 comprimidos", "2 cápsulas", "10 ml", "40 gotas ou 1 comprimido")
@@ -266,15 +315,14 @@ private fun MedicationEditorDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Photo picker
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
-                            val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-                            val file = File(dir, "med_${System.currentTimeMillis()}.jpg")
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                            tempCameraUri = uri
-                            cameraLauncher.launch(uri)
+                            val hasCam = androidx.core.content.ContextCompat.checkSelfPermission(
+                                context, android.Manifest.permission.CAMERA
+                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                            if (hasCam) launchCamera()
+                            else cameraPermLauncher.launch(android.Manifest.permission.CAMERA)
                         },
                         modifier = Modifier.weight(1f)
                     ) {
@@ -292,6 +340,9 @@ private fun MedicationEditorDialog(
                         Spacer(Modifier.width(4.dp))
                         Text("Galeria")
                     }
+                }
+                cameraPermissionError?.let {
+                    Text(it, color = AppColors.CrimsonAlert, fontSize = 12.sp)
                 }
                 if (pickedPhotoUri != null || !existing?.photoLocalPath.isNullOrBlank()) {
                     val model: Any? = pickedPhotoUri ?: existing?.photoLocalPath?.let { File(it) }
@@ -365,7 +416,7 @@ private fun MedicationEditorDialog(
                         )
                         Button(onClick = {
                             val clean = newTimeText.trim()
-                            if (clean.matches(Regex("^([01]\\d|2[0-3]):[0-5]\\d$")) && clean !in times) {
+                            if (clean.matches(timeRegex) && clean !in times) {
                                 times.add(clean)
                                 newTimeText = ""
                             }
@@ -423,13 +474,15 @@ private fun MedicationEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                validationError?.let {
+                    Text(it, color = AppColors.CrimsonAlert, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    val parsedEnd = endDateText.trim().takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-                    val parsedTol = toleranceText.trim().toIntOrNull()?.takeIf { it >= 5 }
                     val med = Medication(
                         id = existing?.id ?: UUID.randomUUID().toString(),
                         familyId = existing?.familyId ?: familyId,
@@ -440,18 +493,18 @@ private fun MedicationEditorDialog(
                         photoStorageKey = existing?.photoStorageKey,
                         photoUpdatedAtUtcMs = existing?.photoUpdatedAtUtcMs,
                         scheduleType = scheduleType,
-                        times = if (scheduleType == ScheduleType.DAILY_FIXED || scheduleType == ScheduleType.WEEKLY_DAYS) times.sorted() else emptyList(),
+                        times = if (scheduleType == ScheduleType.DAILY_FIXED || scheduleType == ScheduleType.WEEKLY_DAYS) effectiveTimes else emptyList(),
                         weekdaysMask = weekdaysMask,
-                        intervalHours = if (scheduleType == ScheduleType.INTERVAL_HOURS) intervalHoursText.toIntOrNull() ?: 8 else null,
-                        intervalStartTime = if (scheduleType == ScheduleType.INTERVAL_HOURS) intervalStartText.trim().ifBlank { "06:00" } else null,
-                        startDate = existing?.startDate ?: LocalDate.now(),
-                        endDate = parsedEnd,
-                        delayToleranceMinutes = parsedTol,
+                        intervalHours = if (scheduleType == ScheduleType.INTERVAL_HOURS) intervalHoursVal else null,
+                        intervalStartTime = if (scheduleType == ScheduleType.INTERVAL_HOURS) intervalStartText.trim() else null,
+                        startDate = existing?.startDate ?: LocalDate.now(zoneId),
+                        endDate = parsedEndDate,
+                        delayToleranceMinutes = parsedTolerance,
                         isActive = existing?.isActive ?: true
                     )
                     onSave(med, pickedPhotoUri)
                 },
-                enabled = name.isNotBlank() && dosage.isNotBlank(),
+                enabled = validationError == null,
                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.TealPrimary)
             ) {
                 Text("Salvar")

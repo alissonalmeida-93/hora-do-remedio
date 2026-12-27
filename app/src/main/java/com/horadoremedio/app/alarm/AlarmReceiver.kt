@@ -30,8 +30,7 @@ class AlarmReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val settings = SettingsStore(context.applicationContext).getSnapshot()
-                if (!isTest && settings.isPaused) {
-                    AlarmScheduler(context.applicationContext).cancelAllAlarms()
+                if (!isTest && settings.isEffectivelyPaused()) {
                     return@launch
                 }
                 // On swipe-away while unacknowledged or scheduled ring, re-launch foreground service

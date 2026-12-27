@@ -110,8 +110,11 @@ interface PausePeriodDao {
     @Query("SELECT * FROM pause_periods ORDER BY startedAtUtcMs DESC")
     suspend fun getAllOnce(): List<PausePeriodEntity>
 
-    @Query("SELECT * FROM pause_periods WHERE endedAtUtcMs IS NULL ORDER BY startedAtUtcMs DESC LIMIT 1")
-    suspend fun getActivePause(): PausePeriodEntity?
+    @Query("SELECT * FROM pause_periods WHERE endedAtUtcMs IS NULL OR endedAtUtcMs > :nowMs ORDER BY startedAtUtcMs DESC LIMIT 1")
+    suspend fun getActivePause(nowMs: Long = System.currentTimeMillis()): PausePeriodEntity?
+
+    @Query("SELECT * FROM pause_periods WHERE endedAtUtcMs IS NULL OR endedAtUtcMs > :nowMs")
+    suspend fun getOpenOrFuturePauses(nowMs: Long = System.currentTimeMillis()): List<PausePeriodEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: PausePeriodEntity)
@@ -119,7 +122,7 @@ interface PausePeriodDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(entities: List<PausePeriodEntity>)
 
-    @Query("UPDATE pause_periods SET endedAtUtcMs = :endedAtMs WHERE endedAtUtcMs IS NULL")
+    @Query("UPDATE pause_periods SET endedAtUtcMs = :endedAtMs WHERE endedAtUtcMs IS NULL OR endedAtUtcMs > :endedAtMs")
     suspend fun closeOpenPauses(endedAtMs: Long)
 
     @Query("DELETE FROM pause_periods")

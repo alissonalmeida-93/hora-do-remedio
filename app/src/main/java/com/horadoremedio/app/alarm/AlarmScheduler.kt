@@ -48,11 +48,17 @@ class AlarmScheduler(private val context: Context) {
     /**
      * Schedules ONLY the next unique upcoming timestamp via setAlarmClock() so Android
      * wakes reliably from Doze/lock screen and never hits the 500-alarm limit.
-     * Cancels all alarms when Hospital Pause is active or nextTriggerEpochMs is null.
+     * Always clears stale re-ring alarms. Cancels all alarms only when pause is indefinite
+     * or nextTriggerEpochMs is null (allowing timed Hospital Pauses to schedule auto-resume).
      */
-    fun scheduleNextAlarm(nextTriggerEpochMs: Long?, isPaused: Boolean) {
-        if (isPaused || nextTriggerEpochMs == null) {
-            cancelAllAlarms()
+    fun scheduleNextAlarm(
+        nextTriggerEpochMs: Long?,
+        isPaused: Boolean,
+        isIndefinitePause: Boolean = isPaused
+    ) {
+        cancelAlarmIntent(AlarmConstants.ACTION_RERING, REQ_RERING)
+        if (isIndefinitePause || nextTriggerEpochMs == null) {
+            cancelAlarmIntent(AlarmConstants.ACTION_RING, REQ_NEXT_ALARM)
             return
         }
         cancelAlarmIntent(AlarmConstants.ACTION_RING, REQ_NEXT_ALARM)

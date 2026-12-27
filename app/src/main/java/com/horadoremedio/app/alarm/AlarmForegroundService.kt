@@ -37,6 +37,7 @@ class AlarmForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var audioController: AlarmAudioTtsController
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var currentCycle = 1
     private var isTestAlarm = false
     private var isRinging = false
@@ -74,6 +75,7 @@ class AlarmForegroundService : Service() {
 
     private fun startForegroundAndRing() {
         isRinging = true
+        acquireWakeLock()
         val notif = buildAlarmNotification(
             title = if (isTestAlarm) "Teste de alarme" else "Hora do Remédio",
             body = "Toque para abrir e confirmar seus medicamentos."
@@ -102,7 +104,7 @@ class AlarmForegroundService : Service() {
     private fun launchRingingAndLoadAnnouncement() {
         scope.launch {
             val settings = SettingsStore(applicationContext).getSnapshot()
-            if (!isTestAlarm && settings.isPaused) {
+            if (!isTestAlarm && settings.isEffectivelyPaused()) {
                 mainHandler.post { stopAllAndFinish() }
                 return@launch
             }
@@ -165,12 +167,15 @@ class AlarmForegroundService : Service() {
     private fun scheduleAutoStop() {
         stopRunnable?.let { mainHandler.removeCallbacks(it) }
         val r = Runnable {
+            // Stop audioController strictly on the main thread
+            audioController.stop()
+            isRinging = false
             scope.launch {
-                audioController.stop()
                 if (!isTestAlarm) {
                     AlarmScheduler(applicationContext).scheduleReRing(currentCycle)
                 }
                 mainHandler.post {
+                    releaseWakeLock()
                     stopForeground(STOP_FOREGROUND_DETACH)
                     stopSelf()
                 }
@@ -181,12 +186,30 @@ class AlarmForegroundService : Service() {
     }
 
     private fun stopAllAndFinish() {
+        isRinging = false
         stopRunnable?.let { mainHandler.removeCallbacks(it) }
         audioController.stop()
+        releaseWakeLock()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(AlarmConstants.NOTIFICATION_ID_ALARM)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "HoraDoRemedio:AlarmRing")
+            }
+            wakeLock?.acquire(AlarmConstants.RING_DURATION_MS + 10_000L)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
     }
 
     private fun buildAlarmNotification(title: String, body: String): Notification {
@@ -230,8 +253,10 @@ class AlarmForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isRinging = false
         stopRunnable?.let { mainHandler.removeCallbacks(it) }
         audioController.stop()
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
     }

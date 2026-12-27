@@ -75,9 +75,16 @@ fun CaregiverCalendarScreen(
     val dateFmt = remember { DateTimeFormatter.ofPattern("dd/MM/yyyy") }
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm") }
 
-    val selectedTimeline = remember(selectedDate, medications, doseLogs, pausePeriods, settings.defaultDelayMinutes, nowEpochMs) {
-        val slots = ScheduleCalculator.slotsForClinicalDay(medications, selectedDate, zoneId)
-        ScheduleCalculator.buildTimelineItems(slots, doseLogs, pausePeriods, settings.defaultDelayMinutes, nowEpochMs)
+    val selectedTimeline = remember(selectedDate, medications, doseLogs, pausePeriods, settings.defaultDelayMinutes, nowEpochMs, zoneId) {
+        ScheduleCalculator.buildHistoricalTimelineItems(
+            allMedications = medications,
+            logs = doseLogs,
+            clinicalDate = selectedDate,
+            zoneId = zoneId,
+            pausePeriods = pausePeriods,
+            defaultDelayMinutes = settings.defaultDelayMinutes,
+            nowEpochMs = nowEpochMs
+        )
     }
 
     val firstDayOffset = currentMonth.atDay(1).dayOfWeek.value - 1 // Mon=0..Sun=6
@@ -128,12 +135,17 @@ fun CaregiverCalendarScreen(
                                 if (day == null) {
                                     Box(modifier = Modifier.weight(1f).height(44.dp))
                                 } else {
-                                    val summary = remember(day, medications, doseLogs, pausePeriods, nowEpochMs) {
+                                    val summary = remember(day, medications, doseLogs, pausePeriods, nowEpochMs, zoneId, settings.defaultDelayMinutes, today) {
                                         if (day.isAfter(today)) DaySummaryStatus.NONE
                                         else {
-                                            val slots = ScheduleCalculator.slotsForClinicalDay(medications, day, zoneId)
-                                            val items = ScheduleCalculator.buildTimelineItems(
-                                                slots, doseLogs, pausePeriods, settings.defaultDelayMinutes, nowEpochMs
+                                            val items = ScheduleCalculator.buildHistoricalTimelineItems(
+                                                allMedications = medications,
+                                                logs = doseLogs,
+                                                clinicalDate = day,
+                                                zoneId = zoneId,
+                                                pausePeriods = pausePeriods,
+                                                defaultDelayMinutes = settings.defaultDelayMinutes,
+                                                nowEpochMs = nowEpochMs
                                             )
                                             ScheduleCalculator.summarizeDay(items)
                                         }

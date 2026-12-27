@@ -55,10 +55,14 @@ class MainActivity : ComponentActivity() {
 
                 val actingAsPatient = state.settings.appMode == AppMode.PATIENT ||
                     (isDemo && !state.settings.demoActiveRoleIsCaregiver)
+                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
-                // Auto-route directly to AlarmActivity whenever unacknowledged due alarms exist
-                LaunchedEffect(state.hasActiveDueAlarm, actingAsPatient, state.settings.isPaused) {
-                    if (actingAsPatient && state.hasActiveDueAlarm && !state.settings.isPaused && state.settings.onboardingCompleted) {
+                // Auto-route directly to AlarmActivity whenever unacknowledged due alarms exist while STARTED
+                LaunchedEffect(state.hasActiveDueAlarm, actingAsPatient, state.settings.isPaused, state.settings.pausedUntilUtcMs) {
+                    val isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                    if (isStarted && actingAsPatient && state.hasActiveDueAlarm &&
+                        !state.settings.isEffectivelyPaused(state.nowEpochMs) && state.settings.onboardingCompleted
+                    ) {
                         context.startActivity(
                             Intent(context, AlarmActivity::class.java).apply {
                                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -84,7 +88,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 when {
-                    !state.settings.onboardingCompleted || state.settings.appMode == AppMode.UNSET || showOnboarding -> {
+                    showOnboarding -> {
                         OnboardingScreen(
                             settings = state.settings,
                             isBusy = state.isBusy,
@@ -107,6 +111,8 @@ class MainActivity : ComponentActivity() {
                             latestPrnByMedId = latestPrnByMed,
                             nowEpochMs = state.nowEpochMs,
                             pairingCode = state.generatedPairingCode,
+                            errorMessage = state.errorMessage,
+                            onClearError = viewModel::clearError,
                             onLogPrn = { med, note -> viewModel.logPrn(med, note, ActorRole.PATIENT) },
                             onToggleTts = viewModel::toggleTts,
                             onSetSnoozeMinutes = viewModel::setSnoozeMinutes,
@@ -127,6 +133,7 @@ class MainActivity : ComponentActivity() {
                             settings = state.settings,
                             members = state.members,
                             medications = state.medications,
+                            allMedications = state.allMedications,
                             doseLogs = state.doseLogs,
                             todayTimeline = state.todayTimeline,
                             todayPrnLogs = todayPrnLogs,
@@ -134,6 +141,8 @@ class MainActivity : ComponentActivity() {
                             nowEpochMs = state.nowEpochMs,
                             pairingCode = state.generatedPairingCode,
                             transferCode = state.transferCode,
+                            errorMessage = state.errorMessage,
+                            onClearError = viewModel::clearError,
                             onManualMarkTaken = viewModel::manualMarkTaken,
                             onManualSkip = viewModel::manualSkip,
                             onManualUndo = viewModel::manualUndo,
@@ -150,8 +159,9 @@ class MainActivity : ComponentActivity() {
                             onActivatePause = viewModel::activateHospitalPause,
                             onResumePause = viewModel::resumeHospitalPause,
                             onResetPatientPin = { pin ->
-                                viewModel.resetPatientPin(pin)
-                                Toast.makeText(context, "PIN atualizado!", Toast.LENGTH_SHORT).show()
+                                viewModel.resetPatientPin(pin) {
+                                    Toast.makeText(context, "PIN atualizado!", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             onGeneratePairingCode = viewModel::generatePairingCode,
                             onGenerateTransferCode = viewModel::generateTransferCode,

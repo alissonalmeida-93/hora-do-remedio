@@ -81,4 +81,38 @@ class AlarmSchedulerTest {
         assertNotNull(scheduled)
         assertEquals(now + 5_000L, scheduled?.triggerAtMs)
     }
+
+    @Test
+    fun scheduleNextAlarm_timedPauseWithPostPauseTrigger_keepsAlarmScheduled() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val shadow = Shadows.shadowOf(alarmManager)
+        val scheduler = AlarmScheduler(context)
+
+        val postPauseTrigger = System.currentTimeMillis() + 3_600_000L
+        scheduler.scheduleNextAlarm(postPauseTrigger, isPaused = false, isIndefinitePause = false)
+        val scheduled = shadow.peekNextScheduledAlarm()
+        assertNotNull(scheduled)
+        assertEquals(postPauseTrigger, scheduled?.triggerAtMs)
+
+        scheduler.scheduleNextAlarm(postPauseTrigger, isPaused = true, isIndefinitePause = true)
+        assertNull(shadow.peekNextScheduledAlarm())
+    }
+
+    @Test
+    fun scheduleNextAlarm_cancelsStaleReRingAlarm() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val shadow = Shadows.shadowOf(alarmManager)
+        val scheduler = AlarmScheduler(context)
+
+        val now = System.currentTimeMillis()
+        scheduler.scheduleReRing(cycleNumber = 1, nowEpochMs = now)
+        val nextDose = now + 3_600_000L
+        scheduler.scheduleNextAlarm(nextDose, isPaused = false)
+
+        val alarms = shadow.scheduledAlarms
+        assertEquals(1, alarms.size)
+        assertEquals(nextDose, alarms.first().triggerAtMs)
+    }
 }
