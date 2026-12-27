@@ -1,0 +1,13 @@
+project_id = "hora-do-remedio"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+
+[auth]
+enabled = true
+enable_anonymous_sign_ins = true
+
+[functions.send-push]
+verify_jwt = false
